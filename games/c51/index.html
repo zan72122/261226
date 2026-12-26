@@ -1,0 +1,3365 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>&#8203;</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background-color: #dce3ea;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: grab;
+  }
+  canvas:active {
+    cursor: grabbing;
+  }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const LOGICAL_W = 1366;
+  const LOGICAL_H = 1024;
+  const SAFE_W = 1194;
+  const SAFE_H = 834;
+
+  const POLE_BASE_Y = 104;
+  const POLE_THICKNESS = 18;
+  const FRONT_CX = 560;
+  const EYELET_BASE_Y = 392;
+
+  const HOODIE_CONFIGS = [
+    {
+      body: '#c79871',
+      light: '#dcb18c',
+      shadow: '#ab7c57',
+      deep: '#8f6341',
+      inner: '#9a6d4a',
+      innerDeep: '#724d32',
+      stitch: '#b88963',
+      heather: true,
+      shortSide: 'left',
+      shortLen: 136,
+      longLen: 180
+    },
+    {
+      body: '#c98977',
+      light: '#dea291',
+      shadow: '#ad6e5d',
+      deep: '#915646',
+      inner: '#9c6050',
+      innerDeep: '#744336',
+      stitch: '#ba7b69',
+      heather: true,
+      shortSide: 'right',
+      shortLen: 136,
+      longLen: 182
+    },
+    {
+      body: '#cea560',
+      light: '#e2bd7c',
+      shadow: '#b28947',
+      deep: '#956f33',
+      inner: '#a17a3b',
+      innerDeep: '#785827',
+      stitch: '#bf9652',
+      heather: false,
+      shortSide: 'left',
+      shortLen: 138,
+      longLen: 182
+    },
+    {
+      body: '#a1ad7b',
+      light: '#b8c294',
+      shadow: '#879362',
+      deep: '#6e794c',
+      inner: '#798556',
+      innerDeep: '#58623c',
+      stitch: '#939f6e',
+      heather: false,
+      shortSide: 'right',
+      shortLen: 136,
+      longLen: 184
+    },
+    {
+      body: '#bc8b84',
+      light: '#d1a39c',
+      shadow: '#a1716a',
+      deep: '#865953',
+      inner: '#91635d',
+      innerDeep: '#6b4641',
+      stitch: '#ae7d76',
+      heather: true,
+      shortSide: 'left',
+      shortLen: 137,
+      longLen: 180
+    }
+  ];
+
+  const TIME_STAGES = [
+    {
+      wallTop: [216, 228, 240],
+      wallMid: [228, 237, 246],
+      wallBot: [203, 215, 227],
+      ceil: [233, 241, 248],
+      windowSkyTop: [212, 233, 252],
+      windowSkyBot: [236, 246, 255],
+      beamRGB: [215, 236, 255],
+      beamAlpha: 0.22,
+      beamShiftX: 0,
+      ambientTint: [210, 228, 248],
+      ambientAlpha: 0.12,
+      dryness: 0.15,
+      breeze: 0.18
+    },
+    {
+      wallTop: [236, 236, 232],
+      wallMid: [245, 243, 237],
+      wallBot: [222, 220, 213],
+      ceil: [248, 247, 242],
+      windowSkyTop: [228, 242, 252],
+      windowSkyBot: [252, 251, 244],
+      beamRGB: [255, 250, 236],
+      beamAlpha: 0.28,
+      beamShiftX: 95,
+      ambientTint: [255, 248, 232],
+      ambientAlpha: 0.10,
+      dryness: 0.55,
+      breeze: 0.42
+    },
+    {
+      wallTop: [240, 229, 212],
+      wallMid: [247, 237, 220],
+      wallBot: [225, 212, 193],
+      ceil: [249, 241, 228],
+      windowSkyTop: [246, 236, 215],
+      windowSkyBot: [255, 245, 218],
+      beamRGB: [255, 228, 178],
+      beamAlpha: 0.34,
+      beamShiftX: 195,
+      ambientTint: [255, 224, 172],
+      ambientAlpha: 0.15,
+      dryness: 0.92,
+      breeze: 0.95
+    },
+    {
+      wallTop: [228, 206, 184],
+      wallMid: [238, 216, 192],
+      wallBot: [206, 183, 160],
+      ceil: [239, 221, 201],
+      windowSkyTop: [248, 212, 174],
+      windowSkyBot: [255, 228, 186],
+      beamRGB: [255, 196, 132],
+      beamAlpha: 0.36,
+      beamShiftX: 280,
+      ambientTint: [255, 190, 125],
+      ambientAlpha: 0.21,
+      dryness: 1.0,
+      breeze: 0.14
+    }
+  ];
+
+  const clamp = (v, min, max) => (v < min ? min : v > max ? max : v);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smoothstep = (e0, e1, x) => {
+    const t = clamp((x - e0) / (e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  const easeOutCubic = (t) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+  const easeInOutCubic = (t) => {
+    const x = clamp(t, 0, 1);
+    return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+  };
+
+  function lerpRGB(c1, c2, t) {
+    return [
+      Math.round(lerp(c1[0], c2[0], t)),
+      Math.round(lerp(c1[1], c2[1], t)),
+      Math.round(lerp(c1[2], c2[2], t))
+    ];
+  }
+  function rgbStr(rgb, a = 1) {
+    if (a >= 0.999) return `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
+    return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a.toFixed(3)})`;
+  }
+
+  function roundRectPath(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  class SoundEngine {
+    constructor() {
+      this.ctx = null;
+      this.pinkBuffer = null;
+      this.pullNode = null;
+      this.pullGain = null;
+      this.pullFilter = null;
+      this.unfoldNode = null;
+      this.unfoldGain = null;
+      this.unfoldFilter = null;
+      this.initialized = false;
+    }
+
+    init() {
+      if (this.initialized) {
+        if (this.ctx && this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+        return;
+      }
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      try {
+        this.ctx = new AudioCtx();
+        if (this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+        const sr = this.ctx.sampleRate;
+        const len = sr * 3;
+        this.pinkBuffer = this.ctx.createBuffer(1, len, sr);
+        const out = this.pinkBuffer.getChannelData(0);
+        let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+        for (let i = 0; i < len; i++) {
+          const white = Math.random() * 2 - 1;
+          b0 = 0.99886 * b0 + white * 0.0555179;
+          b1 = 0.99332 * b1 + white * 0.0750759;
+          b2 = 0.96900 * b2 + white * 0.1538520;
+          b3 = 0.86650 * b3 + white * 0.3104856;
+          b4 = 0.55000 * b4 + white * 0.5329522;
+          b5 = -0.7616 * b5 - white * 0.0168980;
+          out[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.045;
+          b6 = white * 0.115926;
+        }
+
+        this.pullNode = this.ctx.createBufferSource();
+        this.pullNode.buffer = this.pinkBuffer;
+        this.pullNode.loop = true;
+        this.pullFilter = this.ctx.createBiquadFilter();
+        this.pullFilter.type = 'bandpass';
+        this.pullFilter.frequency.value = 1150;
+        this.pullFilter.Q.value = 1.6;
+        this.pullGain = this.ctx.createGain();
+        this.pullGain.gain.value = 0.0;
+        this.pullNode.connect(this.pullFilter);
+        this.pullFilter.connect(this.pullGain);
+        this.pullGain.connect(this.ctx.destination);
+        this.pullNode.start();
+
+        this.unfoldNode = this.ctx.createBufferSource();
+        this.unfoldNode.buffer = this.pinkBuffer;
+        this.unfoldNode.loop = true;
+        this.unfoldFilter = this.ctx.createBiquadFilter();
+        this.unfoldFilter.type = 'bandpass';
+        this.unfoldFilter.frequency.value = 620;
+        this.unfoldFilter.Q.value = 0.9;
+        this.unfoldGain = this.ctx.createGain();
+        this.unfoldGain.gain.value = 0.0;
+        this.unfoldNode.connect(this.unfoldFilter);
+        this.unfoldFilter.connect(this.unfoldGain);
+        this.unfoldGain.connect(this.ctx.destination);
+        this.unfoldNode.start();
+
+        this.initialized = true;
+      } catch (_) {
+        this.initialized = false;
+      }
+    }
+
+    setPullFriction(speed) {
+      if (!this.initialized || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const norm = clamp(speed / 2.6, 0, 1);
+      const targetGain = norm * 0.14;
+      const targetFreq = 920 + norm * 620;
+      this.pullGain.gain.setTargetAtTime(targetGain, now, 0.035);
+      this.pullFilter.frequency.setTargetAtTime(targetFreq, now, 0.04);
+    }
+
+    setUnfoldFriction(speed) {
+      if (!this.initialized || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const norm = clamp(speed / 4.0, 0, 1);
+      const targetGain = norm * 0.16;
+      const targetFreq = 480 + norm * 480;
+      this.unfoldGain.gain.setTargetAtTime(targetGain, now, 0.04);
+      this.unfoldFilter.frequency.setTargetAtTime(targetFreq, now, 0.045);
+    }
+
+    playAlignTone() {
+      if (!this.initialized || !this.ctx) return;
+      const now = this.ctx.currentTime;
+
+      const osc1 = this.ctx.createOscillator();
+      const osc2 = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc1.type = 'sine';
+      osc2.type = 'sine';
+      osc1.frequency.setValueAtTime(440, now);
+      osc1.frequency.exponentialRampToValueAtTime(392, now + 0.16);
+      osc2.frequency.setValueAtTime(880, now);
+      osc2.frequency.exponentialRampToValueAtTime(784, now + 0.12);
+
+      const g2 = this.ctx.createGain();
+      g2.gain.setValueAtTime(0.022, now);
+      g2.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.085, now + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+
+      osc1.connect(gain);
+      osc2.connect(g2);
+      g2.connect(gain);
+      gain.connect(this.ctx.destination);
+
+      osc1.start(now);
+      osc2.start(now);
+      osc1.stop(now + 0.36);
+      osc2.stop(now + 0.36);
+    }
+
+    playSlipIn() {
+      if (!this.initialized || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.pinkBuffer;
+      const flt = this.ctx.createBiquadFilter();
+      flt.type = 'bandpass';
+      flt.frequency.setValueAtTime(800, now);
+      flt.frequency.exponentialRampToValueAtTime(1900, now + 0.25);
+      flt.Q.value = 2.0;
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.11, now + 0.05);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
+      src.connect(flt);
+      flt.connect(gain);
+      gain.connect(this.ctx.destination);
+      src.start(now);
+      src.stop(now + 0.3);
+    }
+
+    playPopOut() {
+      if (!this.initialized || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(240, now);
+      osc.frequency.exponentialRampToValueAtTime(390, now + 0.09);
+      osc.frequency.exponentialRampToValueAtTime(320, now + 0.22);
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.07, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.26);
+    }
+
+    playFabricBloom() {
+      if (!this.initialized || !this.ctx) return;
+      const now = this.ctx.currentTime;
+
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.pinkBuffer;
+      const flt = this.ctx.createBiquadFilter();
+      flt.type = 'lowpass';
+      flt.frequency.setValueAtTime(520, now);
+      flt.frequency.linearRampToValueAtTime(1180, now + 0.11);
+      flt.frequency.exponentialRampToValueAtTime(420, now + 0.38);
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.16, now + 0.045);
+      gain.gain.linearRampToValueAtTime(0.09, now + 0.13);
+      gain.gain.linearRampToValueAtTime(0.13, now + 0.18);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.42);
+
+      src.connect(flt);
+      flt.connect(gain);
+      gain.connect(this.ctx.destination);
+      src.start(now);
+      src.stop(now + 0.45);
+    }
+
+    playSettleRipple() {
+      if (!this.initialized || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const freqs = [349.23, 440.0, 523.25, 659.25];
+      freqs.forEach((f, idx) => {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, now + idx * 0.035);
+        gain.gain.setValueAtTime(0.0001, now + idx * 0.035);
+        gain.gain.linearRampToValueAtTime(0.024, now + idx * 0.035 + 0.08);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.035 + 0.95);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now + idx * 0.035);
+        osc.stop(now + idx * 0.035 + 1.0);
+      });
+    }
+
+    playHangerSlide(duration = 1.25) {
+      if (!this.initialized || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.pinkBuffer;
+      const flt = this.ctx.createBiquadFilter();
+      flt.type = 'bandpass';
+      flt.frequency.setValueAtTime(2100, now);
+      flt.frequency.linearRampToValueAtTime(2750, now + duration * 0.5);
+      flt.frequency.linearRampToValueAtTime(1850, now + duration);
+      flt.Q.value = 3.6;
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.055, now + 0.16);
+      gain.gain.setValueAtTime(0.048, now + duration * 0.72);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+      src.connect(flt);
+      flt.connect(gain);
+      gain.connect(this.ctx.destination);
+      src.start(now);
+      src.stop(now + duration + 0.05);
+    }
+
+    playWoodClack() {
+      if (!this.initialized || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const modes = [
+        { f: 195, g: 0.075, d: 0.09 },
+        { f: 520, g: 0.055, d: 0.065 },
+        { f: 1090, g: 0.028, d: 0.04 }
+      ];
+      modes.forEach((m) => {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(m.f, now);
+        osc.frequency.exponentialRampToValueAtTime(m.f * 0.86, now + m.d);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(m.g, now + 0.004);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + m.d);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + m.d + 0.02);
+      });
+    }
+  }
+
+  class VerletCord {
+    constructor(anchorX, anchorY, initialLen) {
+      this.numNodes = 16;
+      this.nodes = [];
+      this.anchorX = anchorX;
+      this.anchorY = anchorY;
+      this.length = initialLen;
+      this.pulse = 0;
+      this.grabInfluenceX = 0;
+      this.hasGrab = false;
+      this.reset(anchorX, anchorY, initialLen);
+    }
+
+    reset(anchorX, anchorY, len) {
+      this.anchorX = anchorX;
+      this.anchorY = anchorY;
+      this.length = len;
+      this.nodes = [];
+      const seg = Math.max(0.5, len / (this.numNodes - 1));
+      for (let i = 0; i < this.numNodes; i++) {
+        const x = anchorX;
+        const y = anchorY + seg * i;
+        this.nodes.push({ x, y, oldX: x, oldY: y });
+      }
+      this.pulse = 0;
+      this.hasGrab = false;
+    }
+
+    stepFixed(windAccelX, extraTipForceX, damping = 0.945) {
+      const n = this.numNodes;
+      const gravity = 0.52;
+      for (let i = 1; i < n; i++) {
+        const p = this.nodes[i];
+        const vx = (p.x - p.oldX) * damping;
+        const vy = (p.y - p.oldY) * damping;
+        p.oldX = p.x;
+        p.oldY = p.y;
+        const tipRatio = i / (n - 1);
+        p.x += vx + windAccelX * (0.35 + 0.65 * tipRatio) + extraTipForceX * (tipRatio * tipRatio);
+        p.y += vy + gravity;
+      }
+
+      if (this.hasGrab) {
+        const tip = this.nodes[n - 1];
+        const targetX = this.anchorX + clamp(this.grabInfluenceX - this.anchorX, -38, 38);
+        tip.x = lerp(tip.x, targetX, 0.30);
+      }
+
+      const segLen = Math.max(0.35, this.length / (n - 1));
+      const iters = 14;
+      for (let k = 0; k < iters; k++) {
+        this.nodes[0].x = this.anchorX;
+        this.nodes[0].y = this.anchorY;
+
+        for (let i = 0; i < n - 1; i++) {
+          const a = this.nodes[i];
+          const b = this.nodes[i + 1];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const dist = Math.hypot(dx, dy) || 0.0001;
+          const diff = (dist - segLen) / dist;
+          if (i === 0) {
+            b.x -= dx * diff;
+            b.y -= dy * diff;
+          } else {
+            a.x += dx * diff * 0.5;
+            a.y += dy * diff * 0.5;
+            b.x -= dx * diff * 0.5;
+            b.y -= dy * diff * 0.5;
+          }
+        }
+
+        const minSpan2 = segLen * 1.985;
+        for (let i = 0; i < n - 2; i++) {
+          const a = this.nodes[i];
+          const c = this.nodes[i + 2];
+          const dx = c.x - a.x;
+          const dy = c.y - a.y;
+          const dist = Math.hypot(dx, dy) || 0.0001;
+          if (dist < minSpan2) {
+            const corr = ((minSpan2 - dist) / dist) * 0.24;
+            if (i === 0) {
+              c.x += dx * corr;
+              c.y += dy * corr;
+            } else {
+              a.x -= dx * corr * 0.5;
+              a.y -= dy * corr * 0.5;
+              c.x += dx * corr * 0.5;
+              c.y += dy * corr * 0.5;
+            }
+          }
+        }
+
+        if (this.nodes.length >= 4) {
+          const a = this.nodes[n - 4];
+          const b = this.nodes[n - 1];
+          const minTipSpan = segLen * 2.98;
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const dist = Math.hypot(dx, dy) || 0.0001;
+          if (dist < minTipSpan) {
+            const corr = ((minTipSpan - dist) / dist) * 0.35;
+            a.x -= dx * corr * 0.4;
+            a.y -= dy * corr * 0.4;
+            b.x += dx * corr * 0.6;
+            b.y += dy * corr * 0.6;
+          }
+        }
+      }
+
+      this.nodes[0].x = this.anchorX;
+      this.nodes[0].y = this.anchorY;
+    }
+
+    getTip() {
+      return this.nodes[this.numNodes - 1];
+    }
+
+    getAgletCenter() {
+      const tip = this.nodes[this.numNodes - 1];
+      const ref = this.nodes[this.numNodes - 4];
+      let dx = tip.x - ref.x;
+      let dy = tip.y - ref.y;
+      const d = Math.hypot(dx, dy) || 1;
+      dx /= d;
+      dy /= d;
+      const halfShow = Math.min(17, this.length * 0.5);
+      return {
+        x: tip.x - dx * halfShow,
+        y: tip.y - dy * halfShow
+      };
+    }
+
+    impulseX(vx) {
+      for (let i = 1; i < this.numNodes; i++) {
+        const r = i / (this.numNodes - 1);
+        this.nodes[i].oldX -= vx * r;
+      }
+    }
+
+    alignVertical(blend) {
+      const seg = Math.max(0.35, this.length / (this.numNodes - 1));
+      for (let i = 1; i < this.numNodes; i++) {
+        const p = this.nodes[i];
+        const tx = this.anchorX;
+        const ty = this.anchorY + seg * i;
+        p.x = lerp(p.x, tx, blend);
+        p.y = lerp(p.y, ty, blend);
+        p.oldX = lerp(p.oldX, p.x, blend);
+        p.oldY = lerp(p.oldY, p.y, blend);
+      }
+    }
+
+    draw(ctx) {
+      const n = this.numNodes;
+      const tip = this.nodes[n - 1];
+      const prev = this.nodes[n - 4];
+      let dirX = tip.x - prev.x;
+      let dirY = tip.y - prev.y;
+      const dLen = Math.hypot(dirX, dirY) || 1;
+      dirX /= dLen;
+      dirY /= dLen;
+
+      const agletLen = 34;
+      const agletWidth = 10;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(this.anchorX, this.anchorY, 6.2, 0, Math.PI * 2);
+      ctx.rect(this.anchorX - 240, this.anchorY, 480, 720);
+      ctx.clip();
+
+      if (this.length > 10) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(this.nodes[0].x + 2, this.nodes[0].y + 3);
+        for (let i = 1; i < n - 1; i++) {
+          const xc = (this.nodes[i].x + this.nodes[i + 1].x) * 0.5 + 2;
+          const yc = (this.nodes[i].y + this.nodes[i + 1].y) * 0.5 + 3;
+          ctx.quadraticCurveTo(this.nodes[i].x + 2, this.nodes[i].y + 3, xc, yc);
+        }
+        ctx.lineTo(tip.x + 2, tip.y + 3);
+        ctx.strokeStyle = 'rgba(20, 24, 32, 0.16)';
+        ctx.lineWidth = 8;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.beginPath();
+        ctx.moveTo(this.nodes[0].x, this.nodes[0].y);
+        for (let i = 1; i < n - 1; i++) {
+          const xc = (this.nodes[i].x + this.nodes[i + 1].x) * 0.5;
+          const yc = (this.nodes[i].y + this.nodes[i + 1].y) * 0.5;
+          ctx.quadraticCurveTo(this.nodes[i].x, this.nodes[i].y, xc, yc);
+        }
+        const cordEndX = tip.x - dirX * Math.min(agletLen - 4, this.length * 0.85);
+        const cordEndY = tip.y - dirY * Math.min(agletLen - 4, this.length * 0.85);
+        ctx.lineTo(cordEndX, cordEndY);
+        ctx.strokeStyle = '#1b1d21';
+        ctx.lineWidth = 7;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(82, 87, 98, 0.42)';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+
+      const angle = Math.atan2(dirY, dirX) - Math.PI * 0.5;
+      ctx.save();
+      ctx.translate(tip.x, tip.y);
+      ctx.rotate(angle);
+
+      ctx.fillStyle = 'rgba(15, 18, 25, 0.18)';
+      roundRectPath(ctx, -agletWidth * 0.5 + 1.8, -agletLen + 2.2, agletWidth, agletLen, 2.6);
+      ctx.fill();
+
+      const grad = ctx.createLinearGradient(-agletWidth * 0.5, 0, agletWidth * 0.5, 0);
+      grad.addColorStop(0.0, '#141518');
+      grad.addColorStop(0.28, '#2c2f36');
+      grad.addColorStop(0.55, '#1d1f24');
+      grad.addColorStop(0.85, '#131417');
+      grad.addColorStop(1.0, '#22252b');
+
+      roundRectPath(ctx, -agletWidth * 0.5, -agletLen, agletWidth, agletLen, 2.6);
+      ctx.fillStyle = grad;
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.11)';
+      ctx.fillRect(-agletWidth * 0.24, -agletLen + 2, 1.5, agletLen - 4.5);
+
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.48)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(-agletWidth * 0.48, -agletLen + 4.5);
+      ctx.lineTo(agletWidth * 0.48, -agletLen + 4.5);
+      ctx.stroke();
+
+      if (this.pulse > 0.005) {
+        const p = 1 - this.pulse;
+        const sweepY = lerp(-agletLen - 6, 6, easeOutCubic(p));
+        const pulseAlpha = Math.sin(clamp(p, 0, 1) * Math.PI) * 0.72;
+        ctx.save();
+        roundRectPath(ctx, -agletWidth * 0.5, -agletLen, agletWidth, agletLen, 2.6);
+        ctx.clip();
+        const sg = ctx.createLinearGradient(0, sweepY - 12, 0, sweepY + 12);
+        sg.addColorStop(0, 'rgba(255, 255, 255, 0)');
+        sg.addColorStop(0.5, `rgba(255, 252, 240, ${pulseAlpha.toFixed(3)})`);
+        sg.addColorStop(1, 'rgba(255, 255, 255, 0)');
+        ctx.fillStyle = sg;
+        ctx.fillRect(-agletWidth, -agletLen - 12, agletWidth * 2, agletLen + 24);
+        ctx.restore();
+      }
+
+      ctx.restore();
+      ctx.restore();
+    }
+  }
+
+  function createFabricPattern() {
+    const c = document.createElement('canvas');
+    c.width = 96;
+    c.height = 96;
+    const g = c.getContext('2d');
+    g.clearRect(0, 0, 96, 96);
+    for (let y = 0; y < 96; y += 2) {
+      for (let x = 0; x < 96; x += 2) {
+        const v = Math.random();
+        if (v < 0.28) {
+          g.fillStyle = 'rgba(255,255,255,0.06)';
+          g.fillRect(x, y, 2, 1);
+        } else if (v > 0.72) {
+          g.fillStyle = 'rgba(30,25,20,0.05)';
+          g.fillRect(x, y, 2, 1);
+        }
+      }
+    }
+    g.strokeStyle = 'rgba(255,255,255,0.025)';
+    g.lineWidth = 1;
+    for (let y = 0; y < 96; y += 4) {
+      g.beginPath();
+      g.moveTo(0, y + 0.5);
+      g.lineTo(96, y + 0.5);
+      g.stroke();
+    }
+    return c;
+  }
+
+  const canvas = document.getElementById('stage');
+  const ctx = canvas.getContext('2d');
+  const sound = new SoundEngine();
+  const fabricTile = createFabricPattern();
+  let fabricPattern = null;
+
+  let viewW = window.innerWidth;
+  let viewH = window.innerHeight;
+  let dpr = Math.min(window.devicePixelRatio || 1, 2);
+  let viewScale = 1;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  function resize() {
+    viewW = window.innerWidth;
+    viewH = window.innerHeight;
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(viewW * dpr);
+    canvas.height = Math.round(viewH * dpr);
+    viewScale = Math.min(viewW / LOGICAL_W, viewH / LOGICAL_H);
+    offsetX = (viewW - LOGICAL_W * viewScale) * 0.5;
+    offsetY = (viewH - LOGICAL_H * viewScale) * 0.5;
+    fabricPattern = ctx.createPattern(fabricTile, 'repeat');
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function toLogical(clientX, clientY) {
+    return {
+      x: (clientX - offsetX) / viewScale,
+      y: (clientY - offsetY) / viewScale
+    };
+  }
+
+  const backgroundLaundry = {
+    towels: [
+      { x: 344, w: 46, h: 158, c1: '#f4f6f8', c2: '#dde3ea', stripe: '#c5d3e0', phase: 0.2 },
+      { x: 398, w: 48, h: 170, c1: '#efe9df', c2: '#d8cfc0', stripe: '#c4b7a3', phase: 1.1 },
+      { x: 782, w: 48, h: 164, c1: '#e4ece6', c2: '#cad7cd', stripe: '#b2c4b6', phase: 2.0 },
+      { x: 838, w: 46, h: 152, c1: '#f6f3ee', c2: '#dfd9cf', stripe: '#cbc2b4', phase: 2.8 },
+      { x: 894, w: 50, h: 172, c1: '#e3ebf2', c2: '#c8d5e2', stripe: '#afc1d3', phase: 3.7 },
+      { x: 952, w: 46, h: 160, c1: '#f2eae4', c2: '#dad0c8', stripe: '#c5b7ac', phase: 4.5 }
+    ],
+    shirts: [
+      { x: 1044, w: 86, h: 196, c1: '#f5f7fa', c2: '#dce2ea', collar: '#ffffff', phase: 0.6 },
+      { x: 1146, w: 88, h: 204, c1: '#e4edf5', c2: '#c8d6e4', collar: '#eef4fa', phase: 1.9 },
+      { x: 1248, w: 86, h: 192, c1: '#efeae1', c2: '#d5cdbf', collar: '#f7f3ec', phase: 3.1 }
+    ],
+    socks: []
+  };
+
+  for (let i = 0; i < 16; i++) {
+    const row = i < 8 ? 0 : 1;
+    const col = i % 8;
+    const pairIdx = Math.floor(i / 2);
+    const palettes = [
+      ['#f5f6f8', '#dcdfe5'],
+      ['#ebe6dc', '#d2cabd'],
+      ['#dce5ec', '#c0ceda'],
+      ['#e3e8e2', '#c7d1c6'],
+      ['#f2ece6', '#d8cec4'],
+      ['#e2e4e8', '#c6cad1'],
+      ['#eef1f4', '#d3d9e0'],
+      ['#eae3d7', '#cfc5b5']
+    ];
+    const pal = palettes[pairIdx % palettes.length];
+    backgroundLaundry.socks.push({
+      row,
+      col,
+      relX: -108 + col * 31 + (row === 1 ? 7 : -5),
+      relY: row === 0 ? 10 : -4,
+      len: 54 + (pairIdx % 3) * 5,
+      toeDir: col % 2 === 0 ? -1 : 1,
+      c1: pal[0],
+      c2: pal[1],
+      scale: row === 0 ? 1.0 : 0.91,
+      phase: i * 0.55
+    });
+  }
+
+  const FOLD_DEFS = [];
+  for (let i = 0; i < 14; i++) {
+    const isLeft = i < 7;
+    const idx = i % 7;
+    const t = idx / 6;
+    const angle = isLeft
+      ? lerp(Math.PI + 0.92, Math.PI - 0.88, t)
+      : lerp(-0.92, 0.88, t);
+    const threshold = 0.04 + ((idx * 3 + (isLeft ? 0 : 2)) % 7) * 0.095;
+    const len = 48 + Math.sin(t * Math.PI) * 28 + (idx % 2) * 8;
+    const curveSign = (idx % 2 === 0 ? 1 : -1) * (isLeft ? 1 : -1);
+    FOLD_DEFS.push({ isLeft, idx, t, angle, threshold, len, curveSign });
+  }
+
+  const MAX_LINT_PARTICLES = 180;
+  const lintParticles = [];
+
+  function pushOrRecycleLint(particle) {
+    if (lintParticles.length < MAX_LINT_PARTICLES) {
+      lintParticles.push(particle);
+    } else {
+      let oldestIdx = 0;
+      let maxAge = -1;
+      for (let j = 0; j < lintParticles.length; j++) {
+        if (lintParticles[j].RecycleAge > maxAge) {
+          maxAge = lintParticles[j].RecycleAge;
+          oldestIdx = j;
+        }
+      }
+      lintParticles[oldestIdx] = particle;
+    }
+  }
+
+  function createLintParticle(x, y, burst = false, customVx = null, customVy = null, isFore = null) {
+    const vx = customVx !== null
+      ? customVx
+      : (burst ? (Math.random() - 0.5) * 68 : (Math.random() - 0.5) * 8);
+    const vy = customVy !== null
+      ? customVy
+      : (burst ? -20 - Math.random() * 34 : -3 - Math.random() * 8);
+    const spark = customVx !== null;
+    return {
+      x,
+      y,
+      vx,
+      vy,
+      r: spark ? 1.2 + Math.random() * 1.9 : 1.4 + Math.random() * 2.3,
+      alpha: spark ? 0.96 : (burst ? 0.48 : 0.38 + Math.random() * 0.45),
+      targetAlpha: 0.48 + Math.random() * 0.42,
+      burstFlash: spark ? 1.0 : (burst ? 0.45 : 0.0),
+      burstDrag: spark ? 1.0 : (burst ? 0.55 : 0.0),
+      isFore: isFore !== null ? isFore : (Math.random() < 0.36),
+      phase: Math.random() * Math.PI * 2,
+      freq: 0.5 + Math.random() * 0.9,
+      RecycleAge: 0
+    };
+  }
+
+  function initLintParticles() {
+    lintParticles.length = 0;
+    for (let i = 0; i < 16; i++) {
+      const lx = 200 + Math.random() * 820;
+      const ly = 140 + Math.random() * 720;
+      lintParticles.push(createLintParticle(lx, ly, false, null, null, i % 3 === 0));
+    }
+  }
+
+  function spawnLintBurst(cx, cy, count) {
+    for (let i = 0; i < count; i++) {
+      const px = cx + (Math.random() - 0.5) * 140;
+      const py = cy + (Math.random() - 0.5) * 90;
+      pushOrRecycleLint(createLintParticle(px, py, true));
+    }
+  }
+
+  function spawnUnfoldSparkles(h, count, focusAngle = null) {
+    if (!h) return;
+    const hc = getHoodOpeningCenter(h);
+    const rx = lerp(120, 74, h.cinch) * h.scale;
+    const ry = lerp(128, 78, h.cinch) * h.scale;
+
+    for (let i = 0; i < count; i++) {
+      let angle;
+      if (focusAngle !== null) {
+        angle = focusAngle + (Math.random() - 0.5) * 1.45;
+      } else {
+        angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.32;
+      }
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+      const ringJitter = 0.88 + Math.random() * 0.24;
+      const px = hc.x + cosA * rx * ringJitter;
+      const py = hc.y + sinA * ry * ringJitter;
+
+      const speed = focusAngle !== null
+        ? 105 + Math.random() * 115
+        : 140 + Math.random() * 155;
+      const spreadAngle = angle + (Math.random() - 0.5) * 0.42;
+      const vx = Math.cos(spreadAngle) * speed;
+      const vy = Math.sin(spreadAngle) * speed - (18 + Math.random() * 24);
+      const fore = (i % 4 !== 3);
+
+      pushOrRecycleLint(createLintParticle(px, py, true, vx, vy, fore));
+    }
+  }
+
+  let elapsedSec = 0;
+  let idleSec = 0;
+  let currentHoodieIdx = 0;
+  let completedHoodies = [];
+  let poleSagCurrent = 0;
+  let polePullSag = 0;
+  let poleVibPhase = 0;
+  let poleVibAmp = 0;
+  let poleWaves = [];
+
+  let allDoneTime = 0;
+  let finalBreezeTriggered = false;
+  let restartButtonAlpha = 0;
+
+  let hoodie = null;
+
+  function getWaveArrivalTime(originX, x) {
+    const vFast = 1150;
+    const vSlow = 470;
+    const slowZoneX = 910;
+    if (x >= originX) {
+      if (x <= slowZoneX) {
+        return (x - originX) / vFast;
+      }
+      const t1 = Math.max(0, (slowZoneX - originX) / vFast);
+      const startSlow = Math.max(originX, slowZoneX);
+      return t1 + (x - startSlow) / vSlow;
+    }
+    return (originX - x) / vFast;
+  }
+
+  function triggerPoleWave(originX, strength = 1.0) {
+    poleWaves.push({
+      originX,
+      t: 0,
+      strength,
+      amp: 3.5 * strength,
+      pulseDur: 0.28,
+      maxDuration: 2.2,
+      hitIndices: {}
+    });
+  }
+
+  function getPoleWaveOffsetY(x) {
+    let sum = 0;
+    for (let i = 0; i < poleWaves.length; i++) {
+      const w = poleWaves[i];
+      const arr = getWaveArrivalTime(w.originX, x);
+      const localT = w.t - arr;
+      if (localT >= 0 && localT <= w.pulseDur) {
+        const u = localT / w.pulseDur;
+        const env = Math.sin(u * Math.PI);
+        const osc = Math.sin(u * Math.PI * 3.0);
+        const decay = Math.exp(-Math.abs(x - w.originX) * 0.00042);
+        sum += env * osc * w.amp * decay;
+      }
+    }
+    return sum;
+  }
+
+  function getPoleWaveSheen(x) {
+    let sheen = 0;
+    for (let i = 0; i < poleWaves.length; i++) {
+      const w = poleWaves[i];
+      const arr = getWaveArrivalTime(w.originX, x);
+      const localT = w.t - arr;
+      if (localT >= 0 && localT <= w.pulseDur) {
+        const u = localT / w.pulseDur;
+        sheen = Math.max(sheen, Math.sin(u * Math.PI) * w.strength);
+      }
+    }
+    return clamp(sheen, 0, 1);
+  }
+
+  function getPoleYAt(x) {
+    const u = clamp(x / LOGICAL_W, 0, 1);
+    const shape = Math.sin(u * Math.PI);
+    const vib = Math.sin(poleVibPhase) * poleVibAmp * shape;
+    const localPull = polePullSag * Math.exp(-Math.pow((x - FRONT_CX) / 420, 2));
+    const waveY = getPoleWaveOffsetY(x);
+    return POLE_BASE_Y + poleSagCurrent * shape + localPull + vib + waveY;
+  }
+
+  function setupHoodie(idx, startX = FRONT_CX, state = 'PULLING') {
+    const cfg = HOODIE_CONFIGS[idx];
+    const leftLen = cfg.shortSide === 'left' ? cfg.shortLen : cfg.longLen;
+    const rightLen = cfg.shortSide === 'right' ? cfg.shortLen : cfg.longLen;
+    const cinch = 0;
+    const eyeOffset = 68;
+    const poleY = getPoleYAt(startX);
+    const anchorY = EYELET_BASE_Y + (poleY - POLE_BASE_Y);
+
+    hoodie = {
+      idx,
+      cfg,
+      x: startX,
+      targetX: FRONT_CX,
+      scale: 1.0,
+      state,
+      initialShortLen: cfg.shortLen,
+      initialLongLen: cfg.longLen,
+      initialDiff: cfg.longLen - cfg.shortLen,
+      shortSide: cfg.shortSide,
+      leftLen,
+      rightLen,
+      alignedLen: 0,
+      cinch,
+      softSnapActive: false,
+      unfoldProgress: 0,
+      unfoldDragAngle: -Math.PI * 0.5,
+      unfoldBurstDone: false,
+      maxSparkleProgress: 0,
+      pullStretchX: 0,
+      pullStretchY: 0,
+      pullShearX: 0,
+      pullOffsetX: 0,
+      pullMoveBoost: 0,
+      bodyAngle: 0,
+      bodyAngVel: 0,
+      settleTimer: 0,
+      ripplePlayed: false,
+      rippleProgress: -1,
+      afterglowTimer: 0,
+      recoverTimer: 0,
+      recoverStartLeft: leftLen,
+      recoverStartRight: rightLen,
+      recoverStartCinch: 0,
+      rimHighlightWave: -1,
+      hintCooldown: 2.0,
+      leftCord: new VerletCord(startX - eyeOffset, anchorY, leftLen),
+      rightCord: new VerletCord(startX + eyeOffset, anchorY, rightLen)
+    };
+  }
+
+  let transitionState = {
+    active: false,
+    timer: 0,
+    duration: 1.38,
+    outgoing: null,
+    incoming: null,
+    clackPlayed: false
+  };
+
+  function resetExperience() {
+    elapsedSec = 0;
+    idleSec = 0;
+    currentHoodieIdx = 0;
+    completedHoodies = [];
+    poleSagCurrent = 0;
+    polePullSag = 0;
+    poleVibAmp = 0;
+    poleWaves = [];
+    allDoneTime = 0;
+    finalBreezeTriggered = false;
+    restartButtonAlpha = 0;
+    transitionState.active = false;
+    initLintParticles();
+    setupHoodie(0, FRONT_CX, 'PULLING');
+    hoodie.leftCord.impulseX(-0.9);
+    hoodie.rightCord.impulseX(-0.9);
+  }
+
+  resetExperience();
+
+  const pointer = {
+    active: false,
+    id: null,
+    mode: 'NONE',
+    pulledSide: 'left',
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    lastY: 0,
+    x: 0,
+    y: 0,
+    wrongPullAccum: 0,
+    startRadius: 0,
+    movedDist: 0
+  };
+
+  function hoodieLocalToWorld(h, lx, ly) {
+    const poleY = getPoleYAt(h.x);
+    const sx = lx * h.scale;
+    const sy = ly * h.scale;
+    const shx = sx + h.pullShearX * sy;
+    const shy = sy;
+    const cosA = Math.cos(h.bodyAngle);
+    const sinA = Math.sin(h.bodyAngle);
+    return {
+      x: h.x + h.pullOffsetX + shx * cosA - shy * sinA,
+      y: poleY + shx * sinA + shy * cosA
+    };
+  }
+
+  function getHoodOpeningCenter(h) {
+    const localCY = lerp(182, 222, h.cinch);
+    return hoodieLocalToWorld(h, 0, localCY);
+  }
+
+  function getEyeletPositions(h) {
+    const localDX = lerp(68, 54, h.cinch);
+    const localY = (EYELET_BASE_Y - POLE_BASE_Y) - h.cinch * 3;
+    return {
+      left: hoodieLocalToWorld(h, -localDX, localY),
+      right: hoodieLocalToWorld(h, localDX, localY)
+    };
+  }
+
+  function hitTestRestartIcon(lx, ly) {
+    if (hoodie.state !== 'ALL_DONE' || restartButtonAlpha < 0.4) return false;
+    const bx = 1234;
+    const by = 876;
+    return Math.hypot(lx - bx, ly - by) <= 46;
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    sound.init();
+    if (pointer.active) return;
+
+    const pt = toLogical(e.clientX, e.clientY);
+    idleSec = 0;
+
+    if (hitTestRestartIcon(pt.x, pt.y)) {
+      sound.playPopOut();
+      resetExperience();
+      return;
+    }
+
+    if (!hoodie || transitionState.active) return;
+
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch (_) {}
+
+    const leftTip = hoodie.leftCord.getTip();
+    const leftCenter = hoodie.leftCord.getAgletCenter();
+    const rightTip = hoodie.rightCord.getTip();
+    const rightCenter = hoodie.rightCord.getAgletCenter();
+    const eyelets = getEyeletPositions(hoodie);
+
+    const dLeft = Math.min(
+      Math.hypot(pt.x - leftTip.x, pt.y - leftTip.y),
+      Math.hypot(pt.x - leftCenter.x, pt.y - leftCenter.y)
+    );
+    const dRight = Math.min(
+      Math.hypot(pt.x - rightTip.x, pt.y - rightTip.y),
+      Math.hypot(pt.x - rightCenter.x, pt.y - rightCenter.y)
+    );
+
+    const HIT_RADIUS = 48;
+
+    if (hoodie.state === 'PULLING') {
+      const hitL = dLeft <= HIT_RADIUS;
+      const hitR = dRight <= HIT_RADIUS;
+      if (hitL || hitR) {
+        let pickedSide = 'left';
+        if (hitL && hitR) {
+          pickedSide = dLeft <= dRight ? 'left' : 'right';
+        } else {
+          pickedSide = hitL ? 'left' : 'right';
+        }
+        pointer.active = true;
+        pointer.id = e.pointerId;
+        pointer.pulledSide = pickedSide;
+        pointer.startX = pt.x;
+        pointer.startY = pt.y;
+        pointer.lastX = pt.x;
+        pointer.lastY = pt.y;
+        pointer.x = pt.x;
+        pointer.y = pt.y;
+        pointer.wrongPullAccum = 0;
+        pointer.movedDist = 0;
+
+        if (pickedSide === hoodie.shortSide) {
+          pointer.mode = 'PULL_SHORT';
+        } else {
+          pointer.mode = 'PULL_LONG';
+        }
+        return;
+      }
+    } else if (hoodie.state === 'HAPPENING') {
+      const shortEye = hoodie.shortSide === 'left' ? eyelets.left : eyelets.right;
+      const shortTip = hoodie.shortSide === 'left' ? leftTip : rightTip;
+      const dShort = Math.min(
+        Math.hypot(pt.x - shortEye.x, pt.y - (shortEye.y + 6)),
+        Math.hypot(pt.x - shortTip.x, pt.y - shortTip.y)
+      );
+      if (dShort <= 54) {
+        pointer.active = true;
+        pointer.id = e.pointerId;
+        pointer.mode = 'RECOVER_SHORT';
+        pointer.pulledSide = hoodie.shortSide;
+        pointer.startX = pt.x;
+        pointer.startY = pt.y;
+        pointer.lastX = pt.x;
+        pointer.lastY = pt.y;
+        pointer.x = pt.x;
+        pointer.y = pt.y;
+        pointer.movedDist = 0;
+        return;
+      }
+
+      const hc = getHoodOpeningCenter(hoodie);
+      const r = Math.hypot(pt.x - hc.x, pt.y - hc.y);
+      if (r >= 24 && r <= 235) {
+        pointer.active = true;
+        pointer.id = e.pointerId;
+        pointer.mode = 'RECOVER_RIM';
+        pointer.startX = pt.x;
+        pointer.startY = pt.y;
+        pointer.lastX = pt.x;
+        pointer.lastY = pt.y;
+        pointer.x = pt.x;
+        pointer.y = pt.y;
+        pointer.startRadius = r;
+        pointer.movedDist = 0;
+        return;
+      }
+    } else if (hoodie.state === 'CINCHED') {
+      const hc = getHoodOpeningCenter(hoodie);
+      const r = Math.hypot(pt.x - hc.x, pt.y - hc.y);
+      if (r >= 18 && r <= 245) {
+        pointer.active = true;
+        pointer.id = e.pointerId;
+        pointer.mode = 'UNFOLD_RIM';
+        pointer.startX = pt.x;
+        pointer.startY = pt.y;
+        pointer.lastX = pt.x;
+        pointer.lastY = pt.y;
+        pointer.x = pt.x;
+        pointer.y = pt.y;
+        pointer.startRadius = r;
+        pointer.movedDist = 0;
+        hoodie.unfoldDragAngle = Math.atan2(pt.y - hc.y, pt.x - hc.x);
+        return;
+      }
+    }
+  });
+
+  function triggerHappeningRecovery() {
+    if (!hoodie || hoodie.state !== 'HAPPENING') return;
+    hoodie.state = 'RECOVERING';
+    hoodie.recoverTimer = 0;
+    hoodie.recoverStartLeft = hoodie.leftLen;
+    hoodie.recoverStartRight = hoodie.rightLen;
+    hoodie.recoverStartCinch = hoodie.cinch;
+    sound.playPopOut();
+    const shortCord = hoodie.shortSide === 'left' ? hoodie.leftCord : hoodie.rightCord;
+    shortCord.impulseX(hoodie.shortSide === 'left' ? -2.2 : 2.2);
+  }
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!pointer.active || e.pointerId !== pointer.id) return;
+    e.preventDefault();
+    idleSec = 0;
+
+    const pt = toLogical(e.clientX, e.clientY);
+    const dx = pt.x - pointer.lastX;
+    const dy = pt.y - pointer.lastY;
+    pointer.movedDist += Math.hypot(dx, dy);
+
+    if (!hoodie || transitionState.active) return;
+
+    if (pointer.mode === 'PULL_SHORT') {
+      const shortCord = hoodie.shortSide === 'left' ? hoodie.leftCord : hoodie.rightCord;
+      shortCord.hasGrab = true;
+      shortCord.grabInfluenceX = pt.x;
+
+      if (dy > 0) {
+        hoodie.pullMoveBoost = clamp(hoodie.pullMoveBoost + dy * 0.05, 0, 0.36);
+      }
+
+      if (hoodie.state === 'PULLING' && dy > 0 && !hoodie.softSnapActive) {
+        const clampedDy = Math.min(dy, 6.5);
+        const curShort = hoodie.shortSide === 'left' ? hoodie.leftLen : hoodie.rightLen;
+        const curLong = hoodie.shortSide === 'left' ? hoodie.rightLen : hoodie.leftLen;
+        const curDiff = curLong - curShort;
+
+        const maxDy = curDiff / 1.35;
+        const actualDy = Math.min(clampedDy, maxDy);
+
+        const nextShort = curShort + actualDy;
+        const nextLong = curLong - 0.35 * actualDy;
+
+        if (hoodie.shortSide === 'left') {
+          hoodie.leftLen = nextShort;
+          hoodie.rightLen = nextLong;
+        } else {
+          hoodie.rightLen = nextShort;
+          hoodie.leftLen = nextLong;
+        }
+
+        const nextDiff = nextLong - nextShort;
+        hoodie.cinch = clamp(1 - nextDiff / hoodie.initialDiff, 0, 1);
+        sound.setPullFriction(actualDy);
+
+        if (nextDiff <= 10) {
+          hoodie.softSnapActive = true;
+        }
+      } else {
+        sound.setPullFriction(0);
+      }
+    } else if (pointer.mode === 'PULL_LONG' && hoodie.state === 'PULLING') {
+      const longCord = hoodie.shortSide === 'left' ? hoodie.rightCord : hoodie.leftCord;
+      longCord.hasGrab = true;
+      longCord.grabInfluenceX = pt.x;
+
+      if (dy > 0) {
+        hoodie.pullMoveBoost = clamp(hoodie.pullMoveBoost + dy * 0.05, 0, 0.36);
+        pointer.wrongPullAccum += dy;
+        sound.setPullFriction(Math.min(dy, 3));
+        const tug = Math.min(pointer.wrongPullAccum * 0.35, 10);
+        if (hoodie.shortSide === 'left') {
+          hoodie.rightLen = hoodie.initialLongLen + tug;
+          hoodie.leftLen = Math.max(8, hoodie.initialShortLen - tug * 0.7);
+        } else {
+          hoodie.leftLen = hoodie.initialLongLen + tug;
+          hoodie.rightLen = Math.max(8, hoodie.initialShortLen - tug * 0.7);
+        }
+
+        if (pointer.wrongPullAccum >= 22) {
+          hoodie.state = 'HAPPENING';
+          longCord.hasGrab = false;
+          sound.setPullFriction(0);
+          sound.playSlipIn();
+          pointer.active = false;
+          pointer.mode = 'NONE';
+        }
+      }
+    } else if (pointer.mode === 'RECOVER_SHORT' && hoodie.state === 'HAPPENING') {
+      if (dy > 0) {
+        hoodie.pullMoveBoost = clamp(hoodie.pullMoveBoost + dy * 0.05, 0, 0.36);
+      }
+      if (pt.y - pointer.startY >= 10) {
+        triggerHappeningRecovery();
+        pointer.active = false;
+        pointer.mode = 'NONE';
+      }
+    } else if (pointer.mode === 'RECOVER_RIM' && hoodie.state === 'HAPPENING') {
+      const hc = getHoodOpeningCenter(hoodie);
+      const rNow = Math.hypot(pt.x - hc.x, pt.y - hc.y);
+      if (rNow - pointer.startRadius >= 16) {
+        triggerHappeningRecovery();
+        pointer.active = false;
+        pointer.mode = 'NONE';
+      }
+    } else if (pointer.mode === 'UNFOLD_RIM' && hoodie.state === 'CINCHED') {
+      const hc = getHoodOpeningCenter(hoodie);
+      const vx = pt.x - hc.x;
+      const vy = pt.y - hc.y;
+      const dist = Math.hypot(vx, vy) || 1;
+      const nx = vx / dist;
+      const ny = vy / dist;
+      const radialDelta = dx * nx + dy * ny;
+
+      hoodie.pullStretchX = lerp(hoodie.pullStretchX, nx * 14, 0.35);
+      hoodie.pullStretchY = lerp(hoodie.pullStretchY, ny * 12, 0.35);
+
+      if (radialDelta > 0) {
+        const gain = radialDelta / 96;
+        hoodie.unfoldProgress = clamp(hoodie.unfoldProgress + gain, 0, 1);
+        hoodie.cinch = 1 - hoodie.unfoldProgress;
+        const liftedLen = hoodie.alignedLen - 20 * hoodie.unfoldProgress;
+        hoodie.leftLen = liftedLen;
+        hoodie.rightLen = liftedLen;
+        sound.setUnfoldFriction(radialDelta);
+
+        if (hoodie.unfoldProgress - hoodie.maxSparkleProgress >= 0.14) {
+          hoodie.maxSparkleProgress = hoodie.unfoldProgress;
+          spawnUnfoldSparkles(hoodie, 3, Math.atan2(vy, vx));
+        }
+        if (hoodie.unfoldProgress >= 0.94 && !hoodie.unfoldBurstDone) {
+          hoodie.unfoldBurstDone = true;
+          spawnUnfoldSparkles(hoodie, 18, null);
+          triggerPoleWave(hoodie.x + hoodie.pullOffsetX, 1.08);
+        }
+      } else {
+        sound.setUnfoldFriction(0);
+      }
+    }
+
+    pointer.lastX = pt.x;
+    pointer.lastY = pt.y;
+    pointer.x = pt.x;
+    pointer.y = pt.y;
+  });
+
+  function onPointerEnd(e) {
+    if (!pointer.active || e.pointerId !== pointer.id) return;
+    e.preventDefault();
+    idleSec = 0;
+
+    sound.setPullFriction(0);
+    sound.setUnfoldFriction(0);
+
+    if (hoodie) {
+      hoodie.leftCord.hasGrab = false;
+      hoodie.rightCord.hasGrab = false;
+
+      if (pointer.mode === 'PULL_LONG' && hoodie.state === 'PULLING') {
+        hoodie.leftLen = hoodie.shortSide === 'left' ? hoodie.initialShortLen : hoodie.initialLongLen;
+        hoodie.rightLen = hoodie.shortSide === 'right' ? hoodie.initialShortLen : hoodie.initialLongLen;
+      } else if (pointer.mode === 'RECOVER_SHORT' && hoodie.state === 'HAPPENING') {
+        if (pointer.movedDist < 18) {
+          triggerHappeningRecovery();
+        }
+      } else if (pointer.mode === 'UNFOLD_RIM' && hoodie.state === 'CINCHED') {
+        if (hoodie.unfoldProgress >= 0.85) {
+          hoodie.state = 'SETTLING';
+          hoodie.settleTimer = 0;
+          hoodie.ripplePlayed = false;
+          hoodie.rippleProgress = -1;
+          sound.playFabricBloom();
+
+          if (!hoodie.unfoldBurstDone) {
+            hoodie.unfoldBurstDone = true;
+            spawnUnfoldSparkles(hoodie, 18, null);
+            triggerPoleWave(hoodie.x + hoodie.pullOffsetX, 1.08);
+          } else {
+            spawnUnfoldSparkles(hoodie, 6, null);
+          }
+
+          const dir = Math.cos(hoodie.unfoldDragAngle) >= 0 ? 1 : -1;
+          hoodie.leftCord.impulseX(dir * 3.4);
+          hoodie.rightCord.impulseX(dir * 3.4);
+          hoodie.bodyAngVel = dir * 0.042;
+        }
+      }
+    }
+
+    pointer.active = false;
+    pointer.id = null;
+    pointer.mode = 'NONE';
+  }
+
+  canvas.addEventListener('pointerup', onPointerEnd);
+  canvas.addEventListener('pointercancel', onPointerEnd);
+
+  function computeEnvironmentState() {
+    const progressFloor = [0, 46, 78, 108, 146, 165][clamp(completedHoodies.length, 0, 5)];
+    const effectiveSec = Math.max(elapsedSec, progressFloor * 0.85);
+
+    let sIdx = 0;
+    let t = 0;
+    if (effectiveSec < 45) {
+      sIdx = 0;
+      t = smoothstep(0, 45, effectiveSec) * 0.45;
+    } else if (effectiveSec < 95) {
+      const u = smoothstep(45, 95, effectiveSec);
+      if (u < 0.5) {
+        sIdx = 0;
+        t = 0.45 + u * 1.1;
+      } else {
+        sIdx = 1;
+        t = (u - 0.5) * 0.9;
+      }
+    } else if (effectiveSec < 150) {
+      const u = smoothstep(95, 150, effectiveSec);
+      if (u < 0.5) {
+        sIdx = 1;
+        t = 0.45 + u * 1.1;
+      } else {
+        sIdx = 2;
+        t = (u - 0.5) * 0.9;
+      }
+    } else {
+      sIdx = 2;
+      t = clamp(0.45 + smoothstep(150, 195, effectiveSec) * 0.55, 0, 1);
+    }
+
+    const a = TIME_STAGES[sIdx];
+    const b = TIME_STAGES[Math.min(sIdx + 1, TIME_STAGES.length - 1)];
+    return {
+      wallTop: lerpRGB(a.wallTop, b.wallTop, t),
+      wallMid: lerpRGB(a.wallMid, b.wallMid, t),
+      wallBot: lerpRGB(a.wallBot, b.wallBot, t),
+      ceil: lerpRGB(a.ceil, b.ceil, t),
+      windowSkyTop: lerpRGB(a.windowSkyTop, b.windowSkyTop, t),
+      windowSkyBot: lerpRGB(a.windowSkyBot, b.windowSkyBot, t),
+      beamRGB: lerpRGB(a.beamRGB, b.beamRGB, t),
+      beamAlpha: lerp(a.beamAlpha, b.beamAlpha, t),
+      beamShiftX: lerp(a.beamShiftX, b.beamShiftX, t),
+      ambientTint: lerpRGB(a.ambientTint, b.ambientTint, t),
+      ambientAlpha: lerp(a.ambientAlpha, b.ambientAlpha, t),
+      dryness: lerp(a.dryness, b.dryness, t),
+      breeze: lerp(a.breeze, b.breeze, t)
+    };
+  }
+
+  function startSlideTransition() {
+    const slotCount = completedHoodies.length + 1;
+    const isFinalFifth = slotCount === 5;
+
+    const outgoingObj = {
+      cfg: hoodie.cfg,
+      startX: hoodie.x,
+      targetX: isFinalFifth ? 824 + 4 * 104 : 968 + completedHoodies.length * 68,
+      x: hoodie.x,
+      startScale: 1.0,
+      targetScale: isFinalFifth ? 0.50 : 0.48,
+      scale: 1.0,
+      cordLen: hoodie.leftLen,
+      swingAngle: 0,
+      swingVel: 0,
+      hangerBobY: 0,
+      hangerBobVel: 0,
+      cordBounceY: 0,
+      cordBounceVel: 0,
+      cordAngle: 0,
+      cordAngVel: 0,
+      cordPulse: 0
+    };
+
+    if (isFinalFifth) {
+      completedHoodies.forEach((ch, idx) => {
+        ch.realignStartX = ch.x;
+        ch.realignTargetX = 824 + idx * 104;
+        ch.realignStartScale = ch.scale;
+        ch.realignTargetScale = 0.50;
+      });
+    }
+
+    transitionState.active = true;
+    transitionState.timer = 0;
+    transitionState.duration = 1.36;
+    transitionState.outgoing = outgoingObj;
+    transitionState.clackPlayed = false;
+
+    sound.playHangerSlide(1.22);
+    spawnLintBurst(hoodie.x + 80, 290, 7);
+
+    if (currentHoodieIdx < 4) {
+      currentHoodieIdx++;
+      setupHoodie(currentHoodieIdx, -360, 'ENTERING');
+      transitionState.incoming = hoodie;
+    } else {
+      transitionState.incoming = null;
+    }
+  }
+
+  let physAccum = 0;
+  const FIXED_DT = 1 / 120;
+
+  function updateSimulation(dt, env) {
+    elapsedSec += dt;
+    if (!pointer.active) {
+      idleSec += dt;
+    }
+
+    const targetSag = completedHoodies.length * 2.5;
+    poleSagCurrent = lerp(poleSagCurrent, targetSag, 1 - Math.exp(-dt * 4.5));
+    if (poleVibAmp > 0.01) {
+      poleVibPhase += dt * 26;
+      poleVibAmp *= Math.exp(-dt * 3.8);
+    } else {
+      poleVibAmp = 0;
+    }
+
+    for (let wIdx = poleWaves.length - 1; wIdx >= 0; wIdx--) {
+      const w = poleWaves[wIdx];
+      w.t += dt;
+      for (let i = 0; i < completedHoodies.length; i++) {
+        if (!w.hitIndices[i]) {
+          const ch = completedHoodies[i];
+          const arr = getWaveArrivalTime(w.originX, ch.x);
+          if (w.t >= arr) {
+            w.hitIndices[i] = true;
+            const atten = Math.max(0.68, 1 - i * 0.075);
+            const s = w.strength * atten;
+            ch.hangerBobVel -= 46 * s;
+            ch.swingVel += 0.145 * s;
+            ch.cordBounceVel = -172 * s;
+            ch.cordAngVel += 0.56 * s;
+            ch.cordPulse = Math.max(ch.cordPulse || 0, 0.72 * s);
+          }
+        }
+      }
+      if (w.t > w.maxDuration) {
+        poleWaves.splice(wIdx, 1);
+      }
+    }
+
+    for (let i = 0; i < completedHoodies.length; i++) {
+      const ch = completedHoodies[i];
+      const breezeTorque = Math.sin(elapsedSec * 1.4 + i * 0.6) * 0.0005 * env.breeze;
+      const spring = -ch.swingAngle * 14.0;
+      ch.swingVel += (spring + breezeTorque) * dt;
+      ch.swingVel *= Math.exp(-dt * 2.6);
+      ch.swingAngle += ch.swingVel * dt;
+
+      ch.hangerBobVel += (-ch.hangerBobY * 210) * dt;
+      ch.hangerBobVel *= Math.exp(-dt * 11.0);
+      ch.hangerBobY += ch.hangerBobVel * dt;
+
+      if (ch.cordBounceY < 0 || ch.cordBounceVel < 0) {
+        ch.cordBounceVel += 420 * dt;
+        ch.cordBounceVel *= Math.exp(-dt * 3.1);
+        ch.cordBounceY += ch.cordBounceVel * dt;
+        if (ch.cordBounceY >= 0) {
+          ch.cordBounceY = 0;
+          if (ch.cordBounceVel > 28) {
+            ch.cordBounceVel = -ch.cordBounceVel * 0.36;
+          } else {
+            ch.cordBounceVel = 0;
+          }
+        }
+      } else {
+        ch.cordBounceY = 0;
+        ch.cordBounceVel = 0;
+      }
+
+      const cordBreeze = Math.sin(elapsedSec * 1.65 + i * 0.7) * 0.0011 * env.breeze;
+      const cordSpring = -(ch.cordAngle - ch.swingAngle * 0.45) * 24.0;
+      ch.cordAngVel += (cordSpring + cordBreeze - ch.swingVel * 0.75) * dt;
+      ch.cordAngVel *= Math.exp(-dt * 2.65);
+      ch.cordAngle += ch.cordAngVel * dt;
+
+      if (ch.cordPulse > 0) {
+        ch.cordPulse = Math.max(0, ch.cordPulse - dt * 1.8);
+      }
+    }
+
+    if (transitionState.active) {
+      polePullSag = lerp(polePullSag, 0, 1 - Math.exp(-dt * 12));
+      transitionState.timer += dt;
+      const p = clamp(transitionState.timer / transitionState.duration, 0, 1);
+      const ease = easeInOutCubic(p);
+
+      const out = transitionState.outgoing;
+      if (out) {
+        const prevX = out.x;
+        out.x = lerp(out.startX, out.targetX, ease);
+        out.scale = lerp(out.startScale, out.targetScale, ease);
+        const vx = (out.x - prevX) / Math.max(dt, 0.001);
+        out.swingAngle = clamp(-vx * 0.00028, -0.12, 0.12);
+        out.cordAngle = out.swingAngle * 1.18;
+      }
+
+      if (completedHoodies.length === 4 && transitionState.incoming === null) {
+        completedHoodies.forEach((ch) => {
+          if (ch.realignStartX !== undefined) {
+            ch.x = lerp(ch.realignStartX, ch.realignTargetX, ease);
+            ch.scale = lerp(ch.realignStartScale, ch.realignTargetScale, ease);
+          }
+        });
+      }
+
+      if (transitionState.incoming) {
+        const inc = transitionState.incoming;
+        const prevX = inc.x;
+        inc.x = lerp(-360, FRONT_CX, ease);
+        const vx = (inc.x - prevX) / Math.max(dt, 0.001);
+        inc.bodyAngle = clamp(-vx * 0.00018, -0.06, 0.06);
+      }
+
+      if (p >= 0.94 && !transitionState.clackPlayed) {
+        transitionState.clackPlayed = true;
+        sound.playWoodClack();
+        poleVibAmp = 1.9;
+        poleVibPhase = 0;
+
+        completedHoodies.forEach((ch, idx) => {
+          const dirFactor = idx % 2 === 0 ? 1 : 0.85;
+          ch.swingVel += (0.16 - idx * 0.018) * dirFactor;
+          ch.cordAngVel += (0.28 - idx * 0.024) * dirFactor;
+          ch.cordBounceVel = Math.min(ch.cordBounceVel, -68 + idx * 8);
+        });
+      }
+
+      if (p >= 1) {
+        if (out) {
+          out.x = out.targetX;
+          out.scale = out.targetScale;
+          out.swingVel = -0.18;
+          out.cordAngVel = -0.26;
+          completedHoodies.push(out);
+        }
+        transitionState.active = false;
+        transitionState.outgoing = null;
+
+        if (transitionState.incoming) {
+          hoodie.x = FRONT_CX;
+          hoodie.state = 'PULLING';
+          hoodie.bodyAngVel = -0.028;
+          hoodie.leftCord.impulseX(-1.3);
+          hoodie.rightCord.impulseX(-1.3);
+          transitionState.incoming = null;
+        } else {
+          hoodie.state = 'ALL_DONE';
+          allDoneTime = 0;
+          finalBreezeTriggered = false;
+        }
+      }
+    }
+
+    if (hoodie && hoodie.state !== 'ALL_DONE') {
+      hoodie.pullStretchX = lerp(hoodie.pullStretchX, 0, pointer.mode === 'UNFOLD_RIM' ? 0.08 : 0.22);
+      hoodie.pullStretchY = lerp(hoodie.pullStretchY, 0, pointer.mode === 'UNFOLD_RIM' ? 0.08 : 0.22);
+      hoodie.pullMoveBoost *= Math.exp(-dt * 7.2);
+
+      if (hoodie.leftCord.pulse > 0) {
+        hoodie.leftCord.pulse = Math.max(0, hoodie.leftCord.pulse - dt * 1.35);
+      }
+      if (hoodie.rightCord.pulse > 0) {
+        hoodie.rightCord.pulse = Math.max(0, hoodie.rightCord.pulse - dt * 1.35);
+      }
+      if (hoodie.rimHighlightWave >= 0) {
+        hoodie.rimHighlightWave += dt * 0.95;
+        if (hoodie.rimHighlightWave > 1.2) {
+          hoodie.rimHighlightWave = -1;
+        }
+      }
+
+      if (hoodie.state === 'PULLING' && hoodie.softSnapActive) {
+        const curShort = hoodie.shortSide === 'left' ? hoodie.leftLen : hoodie.rightLen;
+        const curLong = hoodie.shortSide === 'left' ? hoodie.rightLen : hoodie.leftLen;
+        const diff = curLong - curShort;
+
+        if (diff > 0.18) {
+          const stepDiff = Math.max(0.22, diff * (1 - Math.exp(-dt * 15)));
+          const dy = Math.min(diff, stepDiff) / 1.35;
+          const nextShort = curShort + dy;
+          const nextLong = curLong - 0.35 * dy;
+          if (hoodie.shortSide === 'left') {
+            hoodie.leftLen = nextShort;
+            hoodie.rightLen = nextLong;
+          } else {
+            hoodie.rightLen = nextShort;
+            hoodie.leftLen = nextLong;
+          }
+          hoodie.cinch = clamp(1 - (nextLong - nextShort) / hoodie.initialDiff, 0, 1);
+        } else {
+          const aligned = (curShort * 0.35 + curLong) / 1.35;
+          hoodie.leftLen = aligned;
+          hoodie.rightLen = aligned;
+          hoodie.alignedLen = aligned;
+          hoodie.cinch = 1.0;
+          hoodie.softSnapActive = false;
+          hoodie.state = 'CINCHED';
+          hoodie.leftCord.pulse = 1.0;
+          hoodie.rightCord.pulse = 1.0;
+          hoodie.rimHighlightWave = 0.0;
+          sound.setPullFriction(0);
+          sound.playAlignTone();
+          triggerPoleWave(hoodie.x + hoodie.pullOffsetX, 0.96);
+        }
+      }
+
+      if (hoodie.state === 'HAPPENING') {
+        const targetShort = 8;
+        const targetLong = hoodie.initialLongLen + (hoodie.initialShortLen - 8) * 0.42;
+        const rate = 1 - Math.exp(-dt * 8.5);
+        if (hoodie.shortSide === 'left') {
+          hoodie.leftLen = lerp(hoodie.leftLen, targetShort, rate);
+          hoodie.rightLen = lerp(hoodie.rightLen, targetLong, rate);
+        } else {
+          hoodie.rightLen = lerp(hoodie.rightLen, targetShort, rate);
+          hoodie.leftLen = lerp(hoodie.leftLen, targetLong, rate);
+        }
+        hoodie.cinch = lerp(hoodie.cinch, 0.24, rate);
+      }
+
+      if (hoodie.state === 'RECOVERING') {
+        hoodie.recoverTimer += dt;
+        const u = clamp(hoodie.recoverTimer / 0.46, 0, 1);
+        const spring = 1 - Math.pow(1 - u, 3) * Math.cos(u * Math.PI * 1.6);
+        const targetL = hoodie.shortSide === 'left' ? hoodie.initialShortLen : hoodie.initialLongLen;
+        const targetR = hoodie.shortSide === 'right' ? hoodie.initialShortLen : hoodie.initialLongLen;
+        hoodie.leftLen = lerp(hoodie.recoverStartLeft, targetL, spring);
+        hoodie.rightLen = lerp(hoodie.recoverStartRight, targetR, spring);
+        hoodie.cinch = lerp(hoodie.recoverStartCinch, 0, easeOutCubic(u));
+        if (u >= 1) {
+          hoodie.leftLen = targetL;
+          hoodie.rightLen = targetR;
+          hoodie.cinch = 0;
+          hoodie.state = 'PULLING';
+        }
+      }
+
+      if (hoodie.state === 'CINCHED' && !pointer.active && hoodie.unfoldProgress > 0 && hoodie.unfoldProgress < 0.15) {
+        hoodie.unfoldProgress = Math.max(0, hoodie.unfoldProgress - dt * 0.35);
+        hoodie.cinch = 1 - hoodie.unfoldProgress;
+        const len = hoodie.alignedLen - 20 * hoodie.unfoldProgress;
+        hoodie.leftLen = len;
+        hoodie.rightLen = len;
+      }
+
+      if (hoodie.state === 'SETTLING') {
+        hoodie.settleTimer += dt;
+        hoodie.unfoldProgress = lerp(hoodie.unfoldProgress, 1.0, 1 - Math.exp(-dt * 12));
+        hoodie.cinch = 1 - hoodie.unfoldProgress;
+        const finalLen = hoodie.alignedLen - 20;
+        hoodie.leftLen = lerp(hoodie.leftLen, finalLen, 1 - Math.exp(-dt * 14));
+        hoodie.rightLen = hoodie.leftLen;
+
+        if (hoodie.settleTimer >= 2.12 && !hoodie.ripplePlayed) {
+          hoodie.ripplePlayed = true;
+          hoodie.rippleProgress = 0;
+          sound.playSettleRipple();
+        }
+        if (hoodie.rippleProgress >= 0) {
+          hoodie.rippleProgress += dt * 0.85;
+        }
+        if (hoodie.settleTimer >= 2.30) {
+          hoodie.state = 'AFTERGLOW';
+          hoodie.afterglowTimer = 0;
+        }
+      }
+
+      if (hoodie.state === 'AFTERGLOW') {
+        hoodie.afterglowTimer += dt;
+        if (hoodie.rippleProgress >= 0) {
+          hoodie.rippleProgress += dt * 0.85;
+        }
+        if (hoodie.afterglowTimer >= 1.10 && !transitionState.active) {
+          startSlideTransition();
+        }
+      }
+
+      if (idleSec >= 5.0 || (elapsedSec < 2.2 && hoodie.idx === 0 && hoodie.state === 'PULLING')) {
+        if (hoodie.state === 'CINCHED' && hoodie.rimHighlightWave < 0 && idleSec >= 5.0) {
+          hoodie.rimHighlightWave = 0;
+          idleSec = 1.2;
+        }
+      }
+
+      const isPullingCord =
+        pointer.active &&
+        !transitionState.active &&
+        (pointer.mode === 'PULL_SHORT' || pointer.mode === 'PULL_LONG' || pointer.mode === 'RECOVER_SHORT');
+
+      if (isPullingCord) {
+        const sideSign = pointer.pulledSide === 'left' ? -1 : 1;
+        const dragDX = clamp(pointer.x - pointer.startX, -130, 130);
+        const dragDY = clamp(pointer.y - pointer.startY, 0, 180);
+        const holdTension = smoothstep(1.5, 38, dragDY);
+        const tension = clamp(holdTension * 0.82 + hoodie.pullMoveBoost, 0, 1.05);
+
+        const targetAngle = sideSign * 0.034 * tension - dragDX * 0.00020;
+        const targetShearX = sideSign * 0.045 * tension + dragDX * 0.00038;
+        const targetOffsetX = sideSign * 3.4 * tension + dragDX * 0.075;
+        const targetPolePull = 3.5 * tension + dragDY * 0.015;
+
+        const follow = 1 - Math.exp(-dt * 14);
+        const prevAngle = hoodie.bodyAngle;
+        hoodie.bodyAngle = lerp(hoodie.bodyAngle, targetAngle, follow);
+        hoodie.bodyAngVel = clamp((hoodie.bodyAngle - prevAngle) / Math.max(dt, 0.001) * 0.35, -0.08, 0.08);
+        hoodie.pullShearX = lerp(hoodie.pullShearX, targetShearX, follow);
+        hoodie.pullOffsetX = lerp(hoodie.pullOffsetX, targetOffsetX, follow);
+        polePullSag = lerp(polePullSag, targetPolePull, follow);
+      } else {
+        const relax = 1 - Math.exp(-dt * 10);
+        hoodie.pullShearX = lerp(hoodie.pullShearX, 0, relax);
+        hoodie.pullOffsetX = lerp(hoodie.pullOffsetX, 0, relax);
+        polePullSag = lerp(polePullSag, 0, relax);
+
+        if (hoodie.state !== 'ENTERING') {
+          const bodySpring = -hoodie.bodyAngle * 15.0;
+          hoodie.bodyAngVel += bodySpring * dt;
+          hoodie.bodyAngVel *= Math.exp(-dt * 3.4);
+          hoodie.bodyAngle += hoodie.bodyAngVel * dt;
+
+          if (hoodie.state === 'SETTLING' && hoodie.settleTimer >= 1.45) {
+            const bLock = smoothstep(1.45, 1.74, hoodie.settleTimer) * 0.35;
+            hoodie.bodyAngle *= (1 - bLock);
+            hoodie.bodyAngVel *= (1 - bLock);
+          } else if (hoodie.state === 'AFTERGLOW') {
+            hoodie.bodyAngle = 0;
+            hoodie.bodyAngVel = 0;
+          }
+        }
+      }
+
+      const eyelets = getEyeletPositions(hoodie);
+      hoodie.leftCord.anchorX = eyelets.left.x;
+      hoodie.leftCord.anchorY = eyelets.left.y;
+      hoodie.leftCord.length = hoodie.leftLen;
+      hoodie.rightCord.anchorX = eyelets.right.x;
+      hoodie.rightCord.anchorY = eyelets.right.y;
+      hoodie.rightCord.length = hoodie.rightLen;
+
+      physAccum += Math.min(dt, 0.05);
+      while (physAccum >= FIXED_DT) {
+        physAccum -= FIXED_DT;
+
+        let windL = Math.sin(elapsedSec * 1.7) * 0.004 * env.breeze;
+        let windR = Math.sin(elapsedSec * 1.7 + 0.3) * 0.004 * env.breeze;
+        let tipL = 0;
+        let tipR = 0;
+        let damp = 0.946;
+
+        const showShortHint = !pointer.active && (idleSec >= 5.0 || (elapsedSec < 2.4 && hoodie.idx === 0));
+        if (showShortHint && (hoodie.state === 'PULLING' || hoodie.state === 'HAPPENING')) {
+          const gentle = Math.sin(elapsedSec * 4.2) * 0.036;
+          if (hoodie.shortSide === 'left') {
+            tipL += gentle;
+          } else {
+            tipR += gentle;
+          }
+        }
+
+        if (hoodie.state === 'SETTLING') {
+          const st = hoodie.settleTimer;
+          if (st < 0.8) {
+            const swingForce = Math.cos(st * 7.2) * 0.065 * (1 - st * 0.45);
+            tipL += swingForce;
+            tipR += swingForce;
+            damp = 0.955;
+          } else if (st < 1.7) {
+            const u = (st - 0.8) / 0.9;
+            const micro = Math.cos(st * 11.5) * 0.018 * (1 - u);
+            tipL += micro;
+            tipR += micro;
+            damp = lerp(0.92, 0.82, u);
+          } else {
+            damp = 0.72;
+          }
+        } else if (hoodie.state === 'AFTERGLOW') {
+          damp = 0.70;
+        }
+
+        hoodie.leftCord.stepFixed(windL, tipL, damp);
+        hoodie.rightCord.stepFixed(windR, tipR, damp);
+
+        if (hoodie.state === 'SETTLING' && hoodie.settleTimer >= 1.45) {
+          const lockBlend = smoothstep(1.45, 1.74, hoodie.settleTimer) * 0.35;
+          hoodie.leftCord.alignVertical(lockBlend);
+          hoodie.rightCord.alignVertical(lockBlend);
+        } else if (hoodie.state === 'AFTERGLOW') {
+          hoodie.leftCord.alignVertical(0.5);
+          hoodie.rightCord.alignVertical(0.5);
+        }
+      }
+    } else if (hoodie && hoodie.state === 'ALL_DONE') {
+      polePullSag = lerp(polePullSag, 0, 1 - Math.exp(-dt * 10));
+      allDoneTime += dt;
+      if (allDoneTime >= 0.75 && !finalBreezeTriggered) {
+        finalBreezeTriggered = true;
+        completedHoodies.forEach((ch, idx) => {
+          ch.swingVel += 0.135 - idx * 0.008;
+          ch.cordAngVel += 0.22 - idx * 0.012;
+        });
+      }
+      if (allDoneTime >= 1.8) {
+        restartButtonAlpha = clamp(restartButtonAlpha + dt * 0.9, 0, 1);
+      }
+    }
+
+    const beamXOffset = env.beamShiftX;
+    for (let i = 0; i < lintParticles.length; i++) {
+      const p = lintParticles[i];
+      p.RecycleAge += dt;
+
+      if (p.burstFlash > 0) {
+        p.burstFlash = Math.max(0, p.burstFlash - dt * 1.35);
+      }
+      if (p.burstDrag > 0) {
+        p.burstDrag = Math.max(0, p.burstDrag - dt * 1.45);
+      }
+
+      p.alpha = lerp(p.alpha, p.targetAlpha, dt * (p.burstFlash > 0 ? 0.85 : 1.5));
+
+      const swirlX = Math.sin(elapsedSec * p.freq + p.phase) * 10.5 + env.breeze * 11;
+      const swirlY = Math.cos(elapsedSec * p.freq * 0.8 + p.phase) * 6.8 - 2.4;
+
+      const beamCenterX = 360 + (p.y - 250) * 0.65 + beamXOffset * 0.6;
+      const pullToBeam = clamp((beamCenterX - p.x) * 0.019, -5.5, 5.5);
+
+      if (p.burstDrag > 0.01) {
+        const airDecay = Math.exp(-dt * 3.3);
+        p.vx = p.vx * airDecay + (swirlX + pullToBeam) * (1 - airDecay) * (1 - p.burstDrag * 0.7);
+        p.vy = p.vy * airDecay + swirlY * (1 - airDecay) * (1 - p.burstDrag * 0.7);
+      } else {
+        p.vx = lerp(p.vx, swirlX + pullToBeam, dt * 1.8);
+        p.vy = lerp(p.vy, swirlY, dt * 1.8);
+      }
+
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+
+      if (p.y < 72) {
+        p.y = 935;
+        p.x = 180 + Math.random() * 860;
+      }
+      if (p.y > 995) {
+        p.y = 125;
+      }
+      if (p.x > 1325) {
+        p.x = 155;
+      }
+      if (p.x < 95) {
+        p.x = 1160;
+      }
+    }
+  }
+
+  function drawRoomBackground(ctx, env) {
+    const bleedX = 450;
+    const bleedY = 350;
+
+    const wallGrad = ctx.createLinearGradient(0, 58, 0, LOGICAL_H + bleedY);
+    wallGrad.addColorStop(0.0, rgbStr(env.wallTop));
+    wallGrad.addColorStop(0.52, rgbStr(env.wallMid));
+    wallGrad.addColorStop(1.0, rgbStr(env.wallBot));
+    ctx.fillStyle = wallGrad;
+    ctx.fillRect(-bleedX, -bleedY, LOGICAL_W + bleedX * 2, LOGICAL_H + bleedY * 2);
+
+    ctx.fillStyle = rgbStr(env.ceil);
+    ctx.beginPath();
+    ctx.moveTo(-bleedX, -bleedY);
+    ctx.lineTo(LOGICAL_W + bleedX, -bleedY);
+    ctx.lineTo(LOGICAL_W + bleedX, 58);
+    ctx.lineTo(132, 74);
+    ctx.lineTo(-bleedX, 24);
+    ctx.closePath();
+    ctx.fill();
+
+    const cornerGrad = ctx.createLinearGradient(85, 0, 180, 0);
+    cornerGrad.addColorStop(0, 'rgba(30, 38, 48, 0.08)');
+    cornerGrad.addColorStop(0.52, 'rgba(20, 26, 35, 0.13)');
+    cornerGrad.addColorStop(0.54, 'rgba(255, 255, 255, 0.07)');
+    cornerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = cornerGrad;
+    ctx.fillRect(85, 58, 95, LOGICAL_H + bleedY);
+
+    ctx.save();
+    const wx = 310 + env.beamShiftX;
+    const wy = 235;
+    ctx.fillStyle = rgbStr(env.beamRGB, env.beamAlpha * 0.42);
+    ctx.beginPath();
+    ctx.moveTo(wx, wy);
+    ctx.lineTo(wx + 370, wy + 18);
+    ctx.lineTo(wx + 690, 980);
+    ctx.lineTo(wx + 230, 980);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    const winX = 172;
+    const winY = 152;
+    const winW = 376;
+    const winH = 304;
+
+    ctx.fillStyle = 'rgba(25, 32, 42, 0.10)';
+    ctx.fillRect(winX - 6, winY + 6, winW + 16, winH + 12);
+
+    ctx.fillStyle = '#f2f1ed';
+    ctx.fillRect(winX - 12, winY - 12, winW + 24, winH + 24);
+
+    const skyGrad = ctx.createLinearGradient(0, winY, 0, winY + winH);
+    skyGrad.addColorStop(0, rgbStr(env.windowSkyTop));
+    skyGrad.addColorStop(1, rgbStr(env.windowSkyBot));
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(winX, winY, winW, winH);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(winX, winY, winW, winH);
+    ctx.clip();
+    ctx.fillStyle = rgbStr(env.beamRGB, 0.35);
+    ctx.beginPath();
+    ctx.arc(winX + 95, winY + 250, 115, 0, Math.PI * 2);
+    ctx.arc(winX + 240, winY + 275, 130, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.fillStyle = '#e7e6e1';
+    ctx.fillRect(winX + winW * 0.5 - 6, winY, 12, winH);
+    ctx.fillRect(winX, winY + winH * 0.52 - 4, winW, 8);
+    ctx.strokeStyle = 'rgba(120, 125, 132, 0.28)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(winX, winY, winW, winH);
+
+    drawLaceCurtain(ctx, winX - 8, winY - 10, 174, winH + 34, -1, env);
+    drawLaceCurtain(ctx, winX + winW - 158, winY - 10, 168, winH + 34, 1, env);
+
+    ctx.fillStyle = '#dcdad3';
+    ctx.fillRect(winX - 20, winY - 16, winW + 40, 7);
+  }
+
+  function drawLaceCurtain(ctx, x, y, w, h, side, env) {
+    const billow = (Math.sin(elapsedSec * 1.25 + (side > 0 ? 0.7 : 0)) * 0.5 + 0.5) * 18 * env.breeze + 3;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + w, y);
+    ctx.bezierCurveTo(
+      x + w + billow * 0.8,
+      y + h * 0.38,
+      x + w + billow * 1.35,
+      y + h * 0.74,
+      x + w + billow,
+      y + h
+    );
+
+    const folds = 7;
+    for (let i = folds; i >= 0; i--) {
+      const t = i / folds;
+      const fx = lerp(x + billow * 0.35, x + w + billow, t);
+      const fy = y + h + Math.sin(i * Math.PI) * 4 + (i % 2 === 0 ? 3 : -2);
+      ctx.lineTo(fx, fy);
+    }
+    ctx.bezierCurveTo(
+      x + billow * 0.45,
+      y + h * 0.68,
+      x + billow * 0.2,
+      y + h * 0.34,
+      x,
+      y
+    );
+    ctx.closePath();
+
+    const cg = ctx.createLinearGradient(x, y, x + w + billow, y);
+    cg.addColorStop(0, 'rgba(255, 255, 252, 0.74)');
+    cg.addColorStop(0.5, 'rgba(248, 248, 244, 0.56)');
+    cg.addColorStop(1, 'rgba(255, 255, 252, 0.78)');
+    ctx.fillStyle = cg;
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(210, 214, 218, 0.35)';
+    ctx.lineWidth = 1.2;
+    for (let i = 1; i < folds; i++) {
+      const t = i / folds;
+      ctx.beginPath();
+      ctx.moveTo(lerp(x, x + w, t), y + 4);
+      ctx.quadraticCurveTo(
+        lerp(x, x + w, t) + billow * 0.8,
+        y + h * 0.55,
+        lerp(x + billow * 0.35, x + w + billow, t),
+        y + h - 2
+      );
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawMidgroundLaundry(ctx, env) {
+    const rodY = 228;
+    const dampWeight = 1 - env.dryness;
+
+    ctx.strokeStyle = 'rgba(155, 162, 170, 0.55)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(86, rodY);
+    ctx.lineTo(72, 960);
+    ctx.moveTo(1312, rodY);
+    ctx.lineTo(1328, 960);
+    ctx.stroke();
+
+    const rodGrad = ctx.createLinearGradient(0, rodY - 4, 0, rodY + 4);
+    rodGrad.addColorStop(0, '#eef2f5');
+    rodGrad.addColorStop(0.5, '#c4ccd4');
+    rodGrad.addColorStop(1, '#9ca5b0');
+    ctx.fillStyle = rodGrad;
+    ctx.fillRect(68, rodY - 4, 1260, 8);
+
+    drawPinchHangerWithSocks(ctx, 206, rodY, env, dampWeight);
+
+    backgroundLaundry.towels.forEach((tw) => {
+      const sway = Math.sin(elapsedSec * 1.45 + tw.phase) * 7.5 * env.breeze;
+      const hangH = tw.h + dampWeight * 8;
+      const narrow = dampWeight * 2.5;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(tw.x - tw.w * 0.5, rodY - 3);
+      ctx.lineTo(tw.x + tw.w * 0.5, rodY - 3);
+      ctx.quadraticCurveTo(
+        tw.x + tw.w * 0.5 + sway * 0.55 - narrow,
+        rodY + hangH * 0.55,
+        tw.x + tw.w * 0.5 + sway - narrow * 0.6,
+        rodY + hangH
+      );
+      ctx.lineTo(tw.x - tw.w * 0.5 + sway + narrow * 0.6, rodY + hangH);
+      ctx.quadraticCurveTo(
+        tw.x - tw.w * 0.5 + sway * 0.55 + narrow,
+        rodY + hangH * 0.55,
+        tw.x - tw.w * 0.5,
+        rodY - 3
+      );
+      ctx.closePath();
+
+      const tg = ctx.createLinearGradient(tw.x - tw.w * 0.5, rodY, tw.x + tw.w * 0.5 + sway, rodY + hangH);
+      tg.addColorStop(0, tw.c1);
+      tg.addColorStop(1, tw.c2);
+      ctx.fillStyle = tg;
+      ctx.fill();
+
+      ctx.strokeStyle = tw.stripe;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(tw.x - tw.w * 0.46 + sway * 0.92, rodY + hangH - 13);
+      ctx.lineTo(tw.x + tw.w * 0.46 + sway * 0.92, rodY + hangH - 13);
+      ctx.stroke();
+
+      if (dampWeight > 0.1) {
+        ctx.fillStyle = `rgba(110, 125, 142, ${(dampWeight * 0.08).toFixed(3)})`;
+        ctx.fill();
+      }
+      ctx.restore();
+    });
+
+    backgroundLaundry.shirts.forEach((sh) => {
+      const sway = Math.sin(elapsedSec * 1.3 + sh.phase) * 9 * env.breeze;
+      const hangH = sh.h + dampWeight * 7;
+
+      ctx.save();
+      ctx.strokeStyle = '#a8b0b8';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(sh.x, rodY - 4, 5, Math.PI, Math.PI * 1.9);
+      ctx.moveTo(sh.x, rodY + 1);
+      ctx.lineTo(sh.x, rodY + 13);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#c59f76';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(sh.x - 32, rodY + 23);
+      ctx.quadraticCurveTo(sh.x, rodY + 11, sh.x + 32, rodY + 23);
+      ctx.stroke();
+
+      const yTop = rodY + 20;
+      ctx.beginPath();
+      ctx.moveTo(sh.x - 16, yTop);
+      ctx.lineTo(sh.x - sh.w * 0.5, yTop + 14);
+      ctx.lineTo(sh.x - sh.w * 0.66 + sway * 0.5, yTop + 98);
+      ctx.lineTo(sh.x - sh.w * 0.46 + sway * 0.5, yTop + 104);
+      ctx.lineTo(sh.x - sh.w * 0.38 + sway * 0.4, yTop + 56);
+      ctx.lineTo(sh.x - sh.w * 0.40 + sway, yTop + hangH);
+      ctx.quadraticCurveTo(sh.x + sway, yTop + hangH + 6, sh.x + sh.w * 0.40 + sway, yTop + hangH);
+      ctx.lineTo(sh.x + sh.w * 0.38 + sway * 0.4, yTop + 56);
+      ctx.lineTo(sh.x + sh.w * 0.46 + sway * 0.5, yTop + 104);
+      ctx.lineTo(sh.x + sh.w * 0.66 + sway * 0.5, yTop + 98);
+      ctx.lineTo(sh.x + sh.w * 0.5, yTop + 14);
+      ctx.lineTo(sh.x + 16, yTop);
+      ctx.closePath();
+
+      const sg = ctx.createLinearGradient(sh.x - 45, yTop, sh.x + 45 + sway, yTop + hangH);
+      sg.addColorStop(0, sh.c1);
+      sg.addColorStop(1, sh.c2);
+      ctx.fillStyle = sg;
+      ctx.fill();
+
+      ctx.fillStyle = sh.collar;
+      ctx.beginPath();
+      ctx.moveTo(sh.x - 16, yTop);
+      ctx.lineTo(sh.x - 5, yTop + 17);
+      ctx.lineTo(sh.x, yTop + 10);
+      ctx.lineTo(sh.x + 5, yTop + 17);
+      ctx.lineTo(sh.x + 16, yTop);
+      ctx.quadraticCurveTo(sh.x, yTop + 5, sh.x - 16, yTop);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(130, 140, 152, 0.22)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(sh.x, yTop + 11);
+      ctx.lineTo(sh.x + sway * 0.95, yTop + hangH);
+      ctx.stroke();
+
+      if (dampWeight > 0.1) {
+        ctx.fillStyle = `rgba(105, 120, 138, ${(dampWeight * 0.08).toFixed(3)})`;
+        ctx.fill();
+      }
+      ctx.restore();
+    });
+  }
+
+  function drawPinchHangerWithSocks(ctx, cx, rodY, env, dampWeight) {
+    const frameSway = Math.sin(elapsedSec * 1.1) * 4.5 * env.breeze;
+    const fx = cx + frameSway;
+    const fy = rodY + 62;
+    const fw = 248;
+
+    ctx.save();
+    ctx.strokeStyle = '#aeb6bf';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(cx, rodY - 3, 6, Math.PI, Math.PI * 1.95);
+    ctx.moveTo(cx, rodY + 3);
+    ctx.lineTo(cx + frameSway * 0.3, rodY + 18);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(165, 173, 182, 0.75)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(cx + frameSway * 0.3, rodY + 18);
+    ctx.lineTo(fx - fw * 0.42, fy);
+    ctx.moveTo(cx + frameSway * 0.3, rodY + 18);
+    ctx.lineTo(fx + fw * 0.42, fy);
+    ctx.moveTo(cx + frameSway * 0.3, rodY + 18);
+    ctx.lineTo(fx - fw * 0.15, fy - 7);
+    ctx.moveTo(cx + frameSway * 0.3, rodY + 18);
+    ctx.lineTo(fx + fw * 0.15, fy - 7);
+    ctx.stroke();
+
+    const backSocks = backgroundLaundry.socks.filter((s) => s.row === 1);
+    const frontSocks = backgroundLaundry.socks.filter((s) => s.row === 0);
+
+    backSocks.forEach((sk) => drawSingleSock(ctx, fx + sk.relX, fy + sk.relY, sk, env, dampWeight));
+
+    ctx.strokeStyle = '#dce1e6';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.ellipse(fx, fy, fw * 0.5, 11, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = '#b4bdc6';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    frontSocks.forEach((sk) => drawSingleSock(ctx, fx + sk.relX, fy + sk.relY, sk, env, dampWeight));
+    ctx.restore();
+  }
+
+  function drawSingleSock(ctx, px, py, sk, env, dampWeight) {
+    const sway = Math.sin(elapsedSec * 1.85 + sk.phase) * 5.2 * env.breeze;
+    const len = (sk.len + dampWeight * 4) * sk.scale;
+    const w = 15 * sk.scale;
+    const dir = sk.toeDir;
+
+    ctx.save();
+    ctx.strokeStyle = '#cfd5dc';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(px, py - 2);
+    ctx.lineTo(px, py + 9);
+    ctx.stroke();
+
+    ctx.fillStyle = '#e5e9ed';
+    ctx.fillRect(px - 3, py + 5, 6, 7);
+
+    const bx = px + sway;
+    const by = py + 10;
+
+    ctx.beginPath();
+    ctx.moveTo(px - w * 0.5, by);
+    ctx.lineTo(px + w * 0.5, by);
+    ctx.lineTo(bx + w * 0.52, by + len * 0.68);
+    if (dir > 0) {
+      ctx.quadraticCurveTo(bx + w * 1.18, by + len * 0.84, bx + w * 0.92, by + len * 0.98);
+      ctx.quadraticCurveTo(bx + w * 0.55, by + len * 1.08, bx - w * 0.42, by + len * 0.82);
+    } else {
+      ctx.lineTo(bx + w * 0.42, by + len * 0.82);
+      ctx.quadraticCurveTo(bx - w * 0.55, by + len * 1.08, bx - w * 0.92, by + len * 0.98);
+      ctx.quadraticCurveTo(bx - w * 1.18, by + len * 0.84, bx - w * 0.52, by + len * 0.68);
+    }
+    ctx.closePath();
+
+    const sg = ctx.createLinearGradient(px - w, by, bx + w, by + len);
+    sg.addColorStop(0, sk.c1);
+    sg.addColorStop(1, sk.c2);
+    ctx.fillStyle = sg;
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(140, 150, 162, 0.16)';
+    ctx.fillRect(px - w * 0.48, by, w * 0.96, 5 * sk.scale);
+    ctx.restore();
+  }
+
+  function drawSunbeamsAndLint(ctx, env, foregroundOnly = false) {
+    const shift = env.beamShiftX;
+
+    if (!foregroundOnly) {
+      ctx.save();
+      const beam1 = ctx.createLinearGradient(180, 150, 880 + shift * 0.6, 960);
+      beam1.addColorStop(0, rgbStr(env.beamRGB, env.beamAlpha));
+      beam1.addColorStop(0.55, rgbStr(env.beamRGB, env.beamAlpha * 0.52));
+      beam1.addColorStop(1, rgbStr(env.beamRGB, 0));
+
+      ctx.fillStyle = beam1;
+      ctx.beginPath();
+      ctx.moveTo(175, 152);
+      ctx.lineTo(350, 152);
+      ctx.lineTo(940 + shift * 0.7, 1024);
+      ctx.lineTo(520 + shift * 0.5, 1024);
+      ctx.closePath();
+      ctx.fill();
+
+      const beam2 = ctx.createLinearGradient(365, 150, 1140 + shift * 0.6, 960);
+      beam2.addColorStop(0, rgbStr(env.beamRGB, env.beamAlpha * 0.85));
+      beam2.addColorStop(0.6, rgbStr(env.beamRGB, env.beamAlpha * 0.42));
+      beam2.addColorStop(1, rgbStr(env.beamRGB, 0));
+
+      ctx.fillStyle = beam2;
+      ctx.beginPath();
+      ctx.moveTo(368, 152);
+      ctx.lineTo(546, 152);
+      ctx.lineTo(1240 + shift * 0.7, 1024);
+      ctx.lineTo(830 + shift * 0.5, 1024);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.save();
+    for (let i = 0; i < lintParticles.length; i++) {
+      const p = lintParticles[i];
+      const isFore = p.isFore !== undefined ? p.isFore : (i % 3 === 0);
+      if (foregroundOnly !== isFore) continue;
+
+      const beamCenter = 355 + (p.y - 160) * 0.62 + shift * 0.55;
+      const distBeam = Math.abs(p.x - beamCenter);
+      const inBeam = 1 - smoothstep(160, 420, distBeam);
+      const twinkle = 0.78 + 0.22 * Math.sin(elapsedSec * 3.4 + p.phase);
+      const flash = p.burstFlash || 0;
+      const envFactor = lerp(0.72 + 0.28 * env.dryness, 1.0, flash);
+      const spatialFactor = lerp(0.50 + 0.50 * inBeam, 1.0, flash);
+      const alpha = clamp(p.alpha * spatialFactor * twinkle * envFactor + flash * 0.36, 0, 1);
+
+      if (alpha < 0.02) continue;
+
+      const glowR = p.r * (2.0 + inBeam * 1.3 + flash * 1.5);
+      const rg = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, glowR);
+      rg.addColorStop(0, `rgba(255, 254, 248, ${Math.min(1, alpha * 1.15).toFixed(3)})`);
+      rg.addColorStop(0.42, rgbStr(env.beamRGB, alpha * 0.62));
+      rg.addColorStop(1, rgbStr(env.beamRGB, 0));
+      ctx.fillStyle = rg;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, glowR, 0, Math.PI * 2);
+      ctx.fill();
+
+      const coreR = p.r * (0.52 + flash * 0.36);
+      ctx.fillStyle = `rgba(255, 255, 252, ${Math.min(1, alpha * (0.85 + flash * 0.3)).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, coreR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawSteelPole(ctx) {
+    const bleed = 460;
+    const steps = 88;
+    const halfT = POLE_THICKNESS * 0.5;
+
+    ctx.save();
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i++) {
+      const x = lerp(-bleed, LOGICAL_W + bleed, i / steps);
+      const y = getPoleYAt(x) - halfT + 5;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    for (let i = steps; i >= 0; i--) {
+      const x = lerp(-bleed, LOGICAL_W + bleed, i / steps);
+      const y = getPoleYAt(x) + halfT + 5;
+      ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(20, 28, 38, 0.12)';
+    ctx.fill();
+
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i++) {
+      const x = lerp(-bleed, LOGICAL_W + bleed, i / steps);
+      const y = getPoleYAt(x) - halfT;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    for (let i = steps; i >= 0; i--) {
+      const x = lerp(-bleed, LOGICAL_W + bleed, i / steps);
+      const y = getPoleYAt(x) + halfT;
+      ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+
+    const midY = getPoleYAt(LOGICAL_W * 0.5);
+    const pg = ctx.createLinearGradient(0, midY - halfT, 0, midY + halfT + 4);
+    pg.addColorStop(0.0, '#c8d0d8');
+    pg.addColorStop(0.22, '#f7fafc');
+    pg.addColorStop(0.48, '#dce3ea');
+    pg.addColorStop(0.78, '#9aa4b0');
+    pg.addColorStop(1.0, '#bec7d1');
+    ctx.fillStyle = pg;
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(90, 100, 112, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    if (poleWaves.length > 0) {
+      ctx.lineCap = 'round';
+      for (let i = 0; i < steps; i++) {
+        const x0 = lerp(-bleed, LOGICAL_W + bleed, i / steps);
+        const x1 = lerp(-bleed, LOGICAL_W + bleed, (i + 1) / steps);
+        const xm = (x0 + x1) * 0.5;
+        const sh = getPoleWaveSheen(xm);
+        if (sh > 0.03) {
+          ctx.strokeStyle = `rgba(255, 255, 252, ${(sh * 0.62).toFixed(3)})`;
+          ctx.lineWidth = 3.2;
+          ctx.beginPath();
+          ctx.moveTo(x0, getPoleYAt(x0) - halfT * 0.42);
+          ctx.lineTo(x1, getPoleYAt(x1) - halfT * 0.42);
+          ctx.stroke();
+        }
+      }
+    }
+
+    ctx.restore();
+  }
+
+  function drawHangerHookOverPole(ctx, x, poleY, scale = 1, hookTilt = 0) {
+    ctx.save();
+    ctx.translate(x, poleY);
+    ctx.rotate(hookTilt);
+    ctx.scale(scale, scale);
+    ctx.strokeStyle = '#8f98a3';
+    ctx.lineWidth = 4.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(0, -1, 12.5, Math.PI * 1.08, Math.PI * 1.96);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#e7edf2';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(-1, -2, 12.5, Math.PI * 1.15, Math.PI * 1.85);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawWoodenHangerBody(ctx, scale = 1) {
+    ctx.save();
+    ctx.scale(scale, scale);
+
+    ctx.strokeStyle = '#9aa3ae';
+    ctx.lineWidth = 4.2;
+    ctx.beginPath();
+    ctx.moveTo(4, 11);
+    ctx.quadraticCurveTo(8, 24, 0, 36);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(-215, 110);
+    ctx.quadraticCurveTo(-115, 48, -16, 36);
+    ctx.quadraticCurveTo(0, 34, 16, 36);
+    ctx.quadraticCurveTo(115, 48, 215, 110);
+    ctx.quadraticCurveTo(222, 118, 210, 124);
+    ctx.quadraticCurveTo(110, 70, 0, 60);
+    ctx.quadraticCurveTo(-110, 70, -210, 124);
+    ctx.quadraticCurveTo(-222, 118, -215, 110);
+    ctx.closePath();
+
+    const wg = ctx.createLinearGradient(0, 34, 0, 124);
+    wg.addColorStop(0, '#dfb88b');
+    wg.addColorStop(0.45, '#cfa372');
+    wg.addColorStop(1, '#b08354');
+    ctx.fillStyle = wg;
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(130, 88, 46, 0.28)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255, 242, 220, 0.38)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-185, 98);
+    ctx.quadraticCurveTo(0, 34, 185, 98);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(145, 96, 52, 0.18)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-150, 88);
+    ctx.quadraticCurveTo(0, 46, 150, 88);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function buildHoodMesh24(cinch, stretchX, stretchY) {
+    const outerLeft0 = [
+      { x: 0, y: 31 },
+      { x: -110, y: 31 },
+      { x: -190, y: 105 },
+      { x: -186, y: 204 },
+      { x: -182, y: 286 },
+      { x: -94, y: 336 }
+    ];
+    const outerLeft1 = [
+      { x: 0, y: 58 },
+      { x: -88, y: 58 },
+      { x: -152, y: 126 },
+      { x: -150, y: 214 },
+      { x: -148, y: 288 },
+      { x: -78, y: 334 }
+    ];
+
+    const outerRight0 = outerLeft0.map((p) => ({ x: -p.x, y: p.y }));
+    const outerRight1 = outerLeft1.map((p) => ({ x: -p.x, y: p.y }));
+
+    const innerLeft0 = [
+      { x: 0, y: 54 },
+      { x: -84, y: 54 },
+      { x: -124, y: 118 },
+      { x: -122, y: 186 },
+      { x: -116, y: 274 },
+      { x: -34, y: 314 }
+    ];
+    const innerLeft1 = [
+      { x: 0, y: 146 },
+      { x: -50, y: 146 },
+      { x: -74, y: 184 },
+      { x: -73, y: 225 },
+      { x: -69, y: 276 },
+      { x: -21, y: 302 }
+    ];
+
+    const innerRight0 = innerLeft0.map((p) => ({ x: -p.x, y: p.y }));
+    const innerRight1 = innerLeft1.map((p) => ({ x: -p.x, y: p.y }));
+
+    const interpPts = (a, b, isLeft, weight) =>
+      a.map((p0, idx) => {
+        const p1 = b[idx];
+        const pullFactor = (idx >= 1 && idx <= 4 ? weight : weight * 0.35) *
+          (isLeft ? (stretchX < 0 ? 1.0 : 0.35) : (stretchX > 0 ? 1.0 : 0.35));
+        return {
+          x: lerp(p0.x, p1.x, cinch) + stretchX * pullFactor,
+          y: lerp(p0.y, p1.y, cinch) + stretchY * pullFactor
+        };
+      });
+
+    return {
+      outerLeft: interpPts(outerLeft0, outerLeft1, true, 0.55),
+      outerRight: interpPts(outerRight0, outerRight1, false, 0.55),
+      innerLeft: interpPts(innerLeft0, innerLeft1, true, 1.0),
+      innerRight: interpPts(innerRight0, innerRight1, false, 1.0)
+    };
+  }
+
+  function drawCompletedHoodieItem(ctx, item, env) {
+    const poleY = getPoleYAt(item.x);
+    const bobY = (item.hangerBobY || 0) * 0.38;
+
+    ctx.save();
+    ctx.translate(item.x, poleY + bobY);
+    ctx.rotate(item.swingAngle * 0.35);
+    ctx.scale(item.scale, item.scale);
+
+    drawWoodenHangerBody(ctx, 1);
+    drawHoodieTorsoAndHood(ctx, item.cfg, 0, 0, 0, 1.0, -1, -1, env);
+
+    const eyeY = EYELET_BASE_Y - POLE_BASE_Y;
+    const eyeDX = 68;
+    drawEyelet(ctx, -eyeDX, eyeY);
+    drawEyelet(ctx, eyeDX, eyeY);
+
+    const cordLen = item.cordLen;
+    const bounceY = item.cordBounceY || 0;
+    const slack = Math.max(0, -bounceY);
+    const cAngle = item.cordAngle !== undefined ? item.cordAngle : item.swingAngle;
+    const sinC = Math.sin(cAngle);
+    const cosC = Math.cos(cAngle);
+    const effectiveSpan = Math.max(36, cordLen + bounceY);
+
+    [-eyeDX, eyeDX].forEach((ex) => {
+      const sideSign = ex < 0 ? -1 : 1;
+      const tipX = ex + sinC * effectiveSpan;
+      const tipY = eyeY + cosC * effectiveSpan;
+      const bowOut = sideSign * slack * 0.46;
+      const ctrlX = ex + sinC * effectiveSpan * 0.56 + bowOut;
+      const ctrlY = eyeY + cosC * effectiveSpan * 0.52 + slack * 0.22;
+
+      const agletLen = 34;
+      const agletW = 10;
+      let tanX = tipX - ctrlX;
+      let tanY = tipY - ctrlY;
+      const tanD = Math.hypot(tanX, tanY) || 1;
+      tanX /= tanD;
+      tanY /= tanD;
+
+      const cordEndX = tipX - tanX * (agletLen - 4);
+      const cordEndY = tipY - tanY * (agletLen - 4);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(ex, eyeY);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, cordEndX, cordEndY);
+      ctx.strokeStyle = '#1b1d21';
+      ctx.lineWidth = 7;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+
+      const agAngle = Math.atan2(tanY, tanX) - Math.PI * 0.5;
+      ctx.translate(tipX, tipY);
+      ctx.rotate(agAngle);
+      ctx.fillStyle = '#1b1d22';
+      roundRectPath(ctx, -agletW * 0.5, -agletLen, agletW, agletLen, 2.5);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.13)';
+      ctx.fillRect(-2.2, -agletLen + 2, 1.5, agletLen - 5);
+
+      if (item.cordPulse && item.cordPulse > 0.02) {
+        ctx.fillStyle = `rgba(255, 252, 240, ${(item.cordPulse * 0.28).toFixed(3)})`;
+        roundRectPath(ctx, -agletW * 0.5, -agletLen, agletW, agletLen, 2.5);
+        ctx.fill();
+      }
+      ctx.restore();
+    });
+
+    drawEyeletUpperRim(ctx, -eyeDX, eyeY);
+    drawEyeletUpperRim(ctx, eyeDX, eyeY);
+
+    ctx.restore();
+    drawHangerHookOverPole(ctx, item.x, poleY, item.scale, item.swingAngle * 0.2);
+  }
+
+  function drawEyelet(ctx, x, y) {
+    ctx.save();
+    ctx.translate(x, y);
+
+    ctx.fillStyle = 'rgba(25, 22, 20, 0.24)';
+    ctx.beginPath();
+    ctx.arc(0.8, 1.6, 11.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    const metal = ctx.createLinearGradient(-11, -11, 11, 11);
+    metal.addColorStop(0.0, '#eef2f6');
+    metal.addColorStop(0.35, '#b8c0c9');
+    metal.addColorStop(0.7, '#7f8892');
+    metal.addColorStop(1.0, '#c7cfd8');
+    ctx.fillStyle = metal;
+    ctx.beginPath();
+    ctx.arc(0, 0, 11, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(-0.5, -0.5, 9.6, Math.PI * 0.85, Math.PI * 1.85);
+    ctx.stroke();
+
+    ctx.fillStyle = '#25282e';
+    ctx.beginPath();
+    ctx.arc(0, 0, 6, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(60, 66, 74, 0.8)';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.arc(0, 0, 6, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawEyeletUpperRim(ctx, x, y) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.beginPath();
+    ctx.rect(-14, -14, 28, 14);
+    ctx.clip();
+
+    const metal = ctx.createLinearGradient(-11, -11, 11, 11);
+    metal.addColorStop(0.0, '#eef2f6');
+    metal.addColorStop(0.45, '#b8c0c9');
+    metal.addColorStop(1.0, '#858e98');
+    ctx.strokeStyle = metal;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(0, 0, 8.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawHoodieTorsoAndHood(
+    ctx,
+    cfg,
+    cinch,
+    stretchX,
+    stretchY,
+    unfoldProgress,
+    unfoldDragAngle,
+    rimWave,
+    env
+  ) {
+    const dryGlow = env.dryness;
+    const hemY = 1278;
+    const ribTopY = 1214;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(-116, 178);
+    ctx.quadraticCurveTo(-226, 200, -284, 278);
+    ctx.quadraticCurveTo(-320, 338, -324, 480);
+    ctx.bezierCurveTo(-326, 720, -318, 990, -308, 1222);
+    ctx.lineTo(-302, 1270);
+    ctx.quadraticCurveTo(-262, 1278, -222, 1268);
+    ctx.lineTo(-220, ribTopY);
+    ctx.lineTo(-218, hemY);
+    ctx.quadraticCurveTo(0, hemY + 10, 218, hemY);
+    ctx.lineTo(220, ribTopY);
+    ctx.lineTo(222, 1268);
+    ctx.quadraticCurveTo(262, 1278, 302, 1270);
+    ctx.lineTo(308, 1222);
+    ctx.bezierCurveTo(318, 990, 326, 720, 324, 480);
+    ctx.quadraticCurveTo(320, 338, 284, 278);
+    ctx.quadraticCurveTo(226, 200, 116, 178);
+    ctx.closePath();
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(22, 24, 32, 0.18)';
+    ctx.shadowBlur = 28;
+    ctx.shadowOffsetX = 8;
+    ctx.shadowOffsetY = 12;
+    ctx.fillStyle = cfg.body;
+    ctx.fill();
+    ctx.restore();
+
+    const bodyGrad = ctx.createLinearGradient(-290, 190, 295, hemY);
+    bodyGrad.addColorStop(0.0, cfg.light);
+    bodyGrad.addColorStop(0.42, cfg.body);
+    bodyGrad.addColorStop(0.84, cfg.shadow);
+    bodyGrad.addColorStop(1.0, cfg.deep);
+    ctx.fillStyle = bodyGrad;
+    ctx.fill();
+
+    ctx.save();
+    ctx.clip();
+
+    if (fabricPattern) {
+      ctx.globalAlpha = cfg.heather ? 0.65 : 0.36;
+      ctx.fillStyle = fabricPattern;
+      ctx.fillRect(-350, 160, 700, 1140);
+      ctx.globalAlpha = 1;
+    }
+
+    if (dryGlow > 0.05) {
+      const sunSheen = ctx.createRadialGradient(-95, 390, 24, -60, 460, 520);
+      sunSheen.addColorStop(0, rgbStr(env.beamRGB, 0.20 * dryGlow));
+      sunSheen.addColorStop(1, rgbStr(env.beamRGB, 0));
+      ctx.fillStyle = sunSheen;
+      ctx.fillRect(-350, 170, 700, 1130);
+    }
+
+    const leftSeamGrad = ctx.createLinearGradient(-252, 0, -214, 0);
+    leftSeamGrad.addColorStop(0, 'rgba(0, 0, 0, 0.09)');
+    leftSeamGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = leftSeamGrad;
+    ctx.fillRect(-254, 405, 42, 875);
+
+    const rightSeamGrad = ctx.createLinearGradient(214, 0, 252, 0);
+    rightSeamGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    rightSeamGrad.addColorStop(1, 'rgba(0, 0, 0, 0.10)');
+    ctx.fillStyle = rightSeamGrad;
+    ctx.fillRect(212, 405, 42, 875);
+
+    ctx.strokeStyle = cfg.deep;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(-228, 412);
+    ctx.bezierCurveTo(-218, 630, -222, 940, -220, 1268);
+    ctx.moveTo(228, 412);
+    ctx.bezierCurveTo(218, 630, 222, 940, 220, 1268);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = cfg.stitch;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-132, 205);
+    ctx.quadraticCurveTo(-208, 305, -226, 420);
+    ctx.moveTo(132, 205);
+    ctx.quadraticCurveTo(208, 305, 226, 420);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.045)';
+    ctx.beginPath();
+    ctx.moveTo(-144, 638);
+    ctx.lineTo(144, 638);
+    ctx.lineTo(202, 762);
+    ctx.lineTo(196, 886);
+    ctx.quadraticCurveTo(0, 894, -196, 886);
+    ctx.lineTo(-202, 762);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = cfg.deep;
+    ctx.globalAlpha = 0.5;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    ctx.setLineDash([4, 3.5]);
+    ctx.strokeStyle = cfg.stitch;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(-140, 643);
+    ctx.lineTo(140, 643);
+    ctx.lineTo(196, 763);
+    ctx.lineTo(190, 880);
+    ctx.quadraticCurveTo(0, 888, -190, 880);
+    ctx.lineTo(-196, 763);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.06)';
+    ctx.fillRect(-220, ribTopY, 440, hemY - ribTopY + 12);
+    ctx.fillRect(-312, 1220, 92, 58);
+    ctx.fillRect(220, 1220, 92, 58);
+
+    ctx.strokeStyle = cfg.deep;
+    ctx.globalAlpha = 0.35;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(-220, ribTopY);
+    ctx.quadraticCurveTo(0, ribTopY + 8, 220, ribTopY);
+    for (let rx = -208; rx <= 208; rx += 12) {
+      ctx.moveTo(rx, ribTopY + 3);
+      ctx.lineTo(rx, hemY + 6);
+    }
+    for (let sx = -302; sx <= -228; sx += 11) {
+      ctx.moveTo(sx, 1222);
+      ctx.lineTo(sx + 2, 1274);
+    }
+    for (let sx = 228; sx <= 302; sx += 11) {
+      ctx.moveTo(sx, 1222);
+      ctx.lineTo(sx - 2, 1274);
+    }
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    ctx.beginPath();
+    ctx.moveTo(-36, 326);
+    ctx.lineTo(36, 326);
+    ctx.lineTo(0, 382);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.035)';
+    ctx.fill();
+    ctx.strokeStyle = cfg.stitch;
+    ctx.setLineDash([3.5, 3]);
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.restore();
+    ctx.restore();
+
+    const mesh = buildHoodMesh24(cinch, stretchX, stretchY);
+    const oL = mesh.outerLeft;
+    const oR = mesh.outerRight;
+    const iL = mesh.innerLeft;
+    const iR = mesh.innerRight;
+
+    ctx.save();
+
+    ctx.beginPath();
+    ctx.moveTo(oL[0].x, oL[0].y);
+    ctx.bezierCurveTo(oL[1].x, oL[1].y, oL[2].x, oL[2].y, oL[3].x, oL[3].y);
+    ctx.bezierCurveTo(oL[4].x, oL[4].y, oL[5].x, oL[5].y, 18, 340);
+    ctx.lineTo(-18, 340);
+    ctx.bezierCurveTo(oR[5].x, oR[5].y, oR[4].x, oR[4].y, oR[3].x, oR[3].y);
+    ctx.bezierCurveTo(oR[2].x, oR[2].y, oR[1].x, oR[1].y, oR[0].x, oR[0].y);
+    ctx.closePath();
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(20, 22, 30, 0.18)';
+    ctx.shadowBlur = 18;
+    ctx.shadowOffsetY = 9;
+    ctx.fillStyle = cfg.body;
+    ctx.fill();
+    ctx.restore();
+
+    const hoodOuterGrad = ctx.createLinearGradient(-175, 45, 175, 335);
+    hoodOuterGrad.addColorStop(0.0, cfg.light);
+    hoodOuterGrad.addColorStop(0.48, cfg.body);
+    hoodOuterGrad.addColorStop(1.0, cfg.shadow);
+    ctx.fillStyle = hoodOuterGrad;
+    ctx.fill();
+
+    ctx.save();
+    ctx.clip();
+    if (fabricPattern) {
+      ctx.globalAlpha = cfg.heather ? 0.62 : 0.34;
+      ctx.fillStyle = fabricPattern;
+      ctx.fillRect(-220, 20, 440, 340);
+      ctx.globalAlpha = 1;
+    }
+
+    const rimCenterY = lerp(182, 224, cinch) + stretchY * 0.6;
+    const rimRX = lerp(122, 73, cinch);
+    const rimRY = lerp(130, 78, cinch);
+
+    for (let f = 0; f < 14; f++) {
+      const def = FOLD_DEFS[f];
+      let strength = smoothstep(def.threshold, Math.min(1, def.threshold + 0.34), cinch);
+
+      if (unfoldProgress > 0.001 && unfoldProgress < 0.999) {
+        let angDiff = Math.abs(Math.atan2(Math.sin(def.angle - unfoldDragAngle), Math.cos(def.angle - unfoldDragAngle)));
+        const waveDelay = (angDiff / Math.PI) * 0.28;
+        const localUnfold = clamp((unfoldProgress * 1.28 - waveDelay) / 1.0, 0, 1);
+        strength = Math.min(strength, 1 - easeOutCubic(localUnfold));
+      }
+
+      if (strength <= 0.015) continue;
+
+      const cosA = Math.cos(def.angle);
+      const sinA = Math.sin(def.angle);
+      const sx = cosA * (rimRX - 3) + stretchX * 0.7;
+      const sy = rimCenterY + sinA * (rimRY - 3) + stretchY * 0.7;
+
+      const foldLen = def.len * (0.45 + 0.55 * strength);
+      const ex = sx + cosA * foldLen;
+      const ey = sy + sinA * foldLen;
+
+      const perpX = -sinA * def.curveSign;
+      const perpY = cosA * def.curveSign;
+      const bend = (6 + 9 * strength);
+
+      const c1x = lerp(sx, ex, 0.36) + perpX * bend;
+      const c1y = lerp(sy, ey, 0.36) + perpY * bend;
+      const c2x = lerp(sx, ex, 0.72) - perpX * bend * 0.5;
+      const c2y = lerp(sy, ey, 0.72) - perpY * bend * 0.5;
+
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = cfg.deep;
+      ctx.globalAlpha = 0.48 * strength;
+      ctx.lineWidth = 4.2 * strength + 1.2;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.bezierCurveTo(c1x, c1y, c2x, c2y, ex, ey);
+      ctx.stroke();
+
+      ctx.strokeStyle = cfg.light;
+      ctx.globalAlpha = 0.62 * strength;
+      ctx.lineWidth = 2.4 * strength + 0.8;
+      ctx.beginPath();
+      ctx.moveTo(sx + perpX * 2.2, sy + perpY * 2.2);
+      ctx.bezierCurveTo(c1x + perpX * 2.5, c1y + perpY * 2.5, c2x + perpX * 1.8, c2y + perpY * 1.8, ex + perpX, ey + perpY);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    ctx.setLineDash([4.5, 3.8]);
+    ctx.strokeStyle = cfg.stitch;
+    ctx.lineWidth = 1.6;
+    const stScaleX = (rimRX + 24) / rimRX;
+    const stScaleY = (rimRY + 24) / rimRY;
+    ctx.beginPath();
+    ctx.moveTo(iL[0].x, rimCenterY + (iL[0].y - rimCenterY) * stScaleY);
+    ctx.bezierCurveTo(
+      iL[1].x * stScaleX, rimCenterY + (iL[1].y - rimCenterY) * stScaleY,
+      iL[2].x * stScaleX, rimCenterY + (iL[2].y - rimCenterY) * stScaleY,
+      iL[3].x * stScaleX, rimCenterY + (iL[3].y - rimCenterY) * stScaleY
+    );
+    ctx.bezierCurveTo(
+      iL[4].x * stScaleX, rimCenterY + (iL[4].y - rimCenterY) * stScaleY,
+      iL[5].x * stScaleX - 24, 316,
+      -42, 334
+    );
+    ctx.moveTo(iR[0].x, rimCenterY + (iR[0].y - rimCenterY) * stScaleY);
+    ctx.bezierCurveTo(
+      iR[1].x * stScaleX, rimCenterY + (iR[1].y - rimCenterY) * stScaleY,
+      iR[2].x * stScaleX, rimCenterY + (iR[2].y - rimCenterY) * stScaleY,
+      iR[3].x * stScaleX, rimCenterY + (iR[3].y - rimCenterY) * stScaleY
+    );
+    ctx.bezierCurveTo(
+      iR[4].x * stScaleX, rimCenterY + (iR[4].y - rimCenterY) * stScaleY,
+      iR[5].x * stScaleX + 24, 316,
+      42, 334
+    );
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.restore();
+
+    ctx.beginPath();
+    ctx.moveTo(iL[0].x, iL[0].y);
+    ctx.bezierCurveTo(iL[1].x, iL[1].y, iL[2].x, iL[2].y, iL[3].x, iL[3].y);
+    ctx.bezierCurveTo(iL[4].x, iL[4].y, iL[5].x, iL[5].y, 0, lerp(316, 304, cinch));
+    ctx.bezierCurveTo(iR[5].x, iR[5].y, iR[4].x, iR[4].y, iR[3].x, iR[3].y);
+    ctx.bezierCurveTo(iR[2].x, iR[2].y, iR[1].x, iR[1].y, iR[0].x, iR[0].y);
+    ctx.closePath();
+
+    const cavCenterY = lerp(188, 226, cinch);
+    const cavGrad = ctx.createRadialGradient(
+      8, cavCenterY + 12, 10,
+      0, cavCenterY, lerp(148, 86, cinch)
+    );
+    const darkMix = cinch * 0.25;
+    cavGrad.addColorStop(0.0, cfg.innerDeep);
+    cavGrad.addColorStop(0.68, cfg.inner);
+    cavGrad.addColorStop(1.0, cfg.shadow);
+    ctx.fillStyle = cavGrad;
+    ctx.fill();
+
+    if (darkMix > 0.01) {
+      ctx.fillStyle = `rgba(22, 20, 24, ${darkMix.toFixed(3)})`;
+      ctx.fill();
+    }
+
+    ctx.save();
+    ctx.clip();
+    ctx.strokeStyle = 'rgba(30, 25, 22, 0.18)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, 48);
+    ctx.quadraticCurveTo(4, 190, 0, 325);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(20, 18, 20, 0.24)';
+    ctx.lineWidth = 10;
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = cfg.light;
+    ctx.beginPath();
+    ctx.moveTo(iL[0].x, iL[0].y);
+    ctx.bezierCurveTo(iL[1].x, iL[1].y, iL[2].x, iL[2].y, iL[3].x, iL[3].y);
+    ctx.bezierCurveTo(iL[4].x, iL[4].y, iL[5].x, iL[5].y, 0, lerp(316, 304, cinch));
+    ctx.stroke();
+
+    ctx.strokeStyle = cfg.shadow;
+    ctx.beginPath();
+    ctx.moveTo(0, lerp(316, 304, cinch));
+    ctx.bezierCurveTo(iR[5].x, iR[5].y, iR[4].x, iR[4].y, iR[3].x, iR[3].y);
+    ctx.bezierCurveTo(iR[2].x, iR[2].y, iR[1].x, iR[1].y, iR[0].x, iR[0].y);
+    ctx.stroke();
+
+    if (rimWave >= 0 && rimWave <= 1.0) {
+      const waveAlpha = Math.sin(rimWave * Math.PI) * 0.44;
+      const expand = rimWave * 22;
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 252, 242, ${waveAlpha.toFixed(3)})`;
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.ellipse(0, cavCenterY, rimRX + 8 + expand, rimRY + 8 + expand, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.strokeStyle = cfg.deep;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-26, 310);
+    ctx.quadraticCurveTo(8, 326, 48, 336);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    ctx.restore();
+  }
+
+  function drawActiveFrontHoodie(ctx, h, env) {
+    if (!h || h.state === 'ALL_DONE') return;
+
+    const poleY = getPoleYAt(h.x);
+    ctx.save();
+    ctx.translate(h.x + h.pullOffsetX, poleY);
+    ctx.rotate(h.bodyAngle);
+    ctx.transform(1, 0, h.pullShearX, 1, 0, 0);
+    ctx.scale(h.scale, h.scale);
+
+    drawWoodenHangerBody(ctx, 1);
+
+    drawHoodieTorsoAndHood(
+      ctx,
+      h.cfg,
+      h.cinch,
+      h.pullStretchX,
+      h.pullStretchY,
+      h.unfoldProgress,
+      h.unfoldDragAngle,
+      h.rimHighlightWave,
+      env
+    );
+
+    if (h.rippleProgress >= 0 && h.rippleProgress <= 1.35) {
+      const rp = clamp(h.rippleProgress / 1.35, 0, 1);
+      const radius = lerp(24, 275, easeOutCubic(rp));
+      const alpha = Math.sin(rp * Math.PI) * 0.40;
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 251, 238, ${alpha.toFixed(3)})`;
+      ctx.lineWidth = lerp(8, 1.5, rp);
+      ctx.beginPath();
+      ctx.arc(0, 445, radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    const localEyeDX = lerp(68, 54, h.cinch);
+    const localEyeY = (EYELET_BASE_Y - POLE_BASE_Y) - h.cinch * 3;
+    drawEyelet(ctx, -localEyeDX, localEyeY);
+    drawEyelet(ctx, localEyeDX, localEyeY);
+
+    ctx.restore();
+
+    h.leftCord.draw(ctx);
+    h.rightCord.draw(ctx);
+
+    ctx.save();
+    ctx.translate(h.x + h.pullOffsetX, poleY);
+    ctx.rotate(h.bodyAngle);
+    ctx.transform(1, 0, h.pullShearX, 1, 0, 0);
+    ctx.scale(h.scale, h.scale);
+    const localEyeDX2 = lerp(68, 54, h.cinch);
+    const localEyeY2 = (EYELET_BASE_Y - POLE_BASE_Y) - h.cinch * 3;
+    drawEyeletUpperRim(ctx, -localEyeDX2, localEyeY2);
+    drawEyeletUpperRim(ctx, localEyeDX2, localEyeY2);
+    ctx.restore();
+
+    drawHangerHookOverPole(ctx, h.x + h.pullOffsetX, poleY, h.scale, h.bodyAngle * 0.35);
+  }
+
+  function drawRestartHangerIcon(ctx) {
+    if (!hoodie || hoodie.state !== 'ALL_DONE' || restartButtonAlpha <= 0.01) return;
+    const bx = 1234;
+    const by = 876;
+
+    ctx.save();
+    ctx.globalAlpha = restartButtonAlpha * 0.88;
+    ctx.translate(bx, by);
+
+    ctx.fillStyle = 'rgba(255, 250, 242, 0.72)';
+    ctx.beginPath();
+    ctx.arc(0, 0, 34, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(130, 110, 90, 0.35)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.strokeStyle = '#7b6855';
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    ctx.beginPath();
+    ctx.arc(0, -11, 4.5, Math.PI * 0.9, Math.PI * 2.15);
+    ctx.moveTo(0, -6.5);
+    ctx.lineTo(0, -2.5);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(0, -2.5);
+    ctx.lineTo(-18, 9);
+    ctx.quadraticCurveTo(-20, 11, -17, 12);
+    ctx.lineTo(17, 12);
+    ctx.quadraticCurveTo(20, 11, 18, 9);
+    ctx.closePath();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  let lastTimestamp = performance.now();
+
+  function frame(now) {
+    const rawDt = (now - lastTimestamp) / 1000;
+    lastTimestamp = now;
+    const dt = clamp(rawDt, 0.001, 0.05);
+
+    const env = computeEnvironmentState();
+    updateSimulation(dt, env);
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, viewW, viewH);
+
+    ctx.translate(offsetX, offsetY);
+    ctx.scale(viewScale, viewScale);
+
+    drawRoomBackground(ctx, env);
+    drawMidgroundLaundry(ctx, env);
+    drawSunbeamsAndLint(ctx, env, false);
+
+    drawSteelPole(ctx);
+
+    for (let i = 0; i < completedHoodies.length; i++) {
+      drawCompletedHoodieItem(ctx, completedHoodies[i], env);
+    }
+
+    if (transitionState.active && transitionState.outgoing) {
+      drawCompletedHoodieItem(ctx, transitionState.outgoing, env);
+    }
+
+    drawActiveFrontHoodie(ctx, hoodie, env);
+
+    drawSunbeamsAndLint(ctx, env, true);
+
+    ctx.save();
+    const bleed = 460;
+    ctx.fillStyle = rgbStr(env.ambientTint, env.ambientAlpha);
+    ctx.fillRect(-bleed, -bleed, LOGICAL_W + bleed * 2, LOGICAL_H + bleed * 2);
+    ctx.restore();
+
+    drawRestartHangerIcon(ctx);
+
+    ctx.restore();
+    requestAnimationFrame(frame);
+  }
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
