@@ -297,4 +297,118 @@ function frame(t){
 	requestAnimationFrame(frame)}
 requestAnimationFrame(frame)
 </script>
-</body></html>
+<script>
+// Lyria BGM add-only module for 261226-c46 (Santa delivery). Design: design.md (Carbon)
+// Own AudioContext; does not touch the game's existing audio (wind / sndPillow / sndChimney).
+(function(){
+  var LOOP_START=1.500, LOOP_END=163.500, XFADE=4.00, PERIOD=(LOOP_END-LOOP_START)-XFADE; // 158.000
+  var BASE=0.110, STAGE_MULT=[1.00,0.88,1.02,1.14], STAGE_RAMP=[0.00,3.50,4.00,4.50];
+  var ctx=null, buffer=null, master=null, sceneGain=null, duckGain=null, started=false, schedTimer=null, nextWhen=0;
+  var curStage=0, prevPillow=-1, prevChimney=-1, prevFlash=0, flashCooldownUntil=0, duckTimer=null, duckTarget=1;
+  function curve(asc){ var a=new Float32Array(256); for(var i=0;i<256;i++){ var t=i/255; a[i]=asc?Math.sin(t*Math.PI/2):Math.cos(t*Math.PI/2);} return a; }
+  var CURVE_IN=curve(true), CURVE_OUT=curve(false);
+  function makeSlot(when){
+    var src=ctx.createBufferSource(); src.buffer=buffer;
+    var g=ctx.createGain(); g.gain.value=0;
+    src.connect(g); g.connect(sceneGain);
+    src.start(when, LOOP_START, (LOOP_END-LOOP_START)+XFADE);
+    g.gain.setValueCurveAtTime(CURVE_IN, when, XFADE);
+    g.gain.setValueAtTime(1, when+PERIOD);
+    g.gain.setValueCurveAtTime(CURVE_OUT, when+PERIOD, XFADE);
+  }
+  function schedule(){
+    var now=ctx.currentTime+0.05;
+    var first=now+0.30;
+    makeSlot(first); nextWhen=first+PERIOD;
+    schedTimer=setInterval(function(){
+      if(!ctx||ctx.state!=='running') return;
+      if(ctx.currentTime>=nextWhen-0.3){ makeSlot(nextWhen); nextWhen+=PERIOD; }
+    },200);
+  }
+  function setScene(mult, ramp){
+    if(!sceneGain) return;
+    var t=ctx.currentTime;
+    sceneGain.gain.cancelScheduledValues(t);
+    sceneGain.gain.setValueAtTime(sceneGain.gain.value, t);
+    sceneGain.gain.linearRampToValueAtTime(BASE*mult, t+Math.max(0.01,ramp));
+  }
+  function duck(factor, attack, hold, release){
+    if(!duckGain) return;
+    if(factor>=duckTarget && duckTimer) return; // keep deeper duck
+    duckTarget=factor;
+    var t=ctx.currentTime, g=duckGain.gain;
+    g.cancelScheduledValues(t); g.setValueAtTime(g.value, t);
+    g.linearRampToValueAtTime(factor, t+attack);
+    g.setValueAtTime(factor, t+attack+hold);
+    g.linearRampToValueAtTime(1, t+attack+hold+release);
+    if(duckTimer) clearTimeout(duckTimer);
+    duckTimer=setTimeout(function(){ duckTarget=1; duckTimer=null; }, (attack+hold+release)*1000+50);
+  }
+  function poll(){
+    var s=window.state; if(!s||!ctx) return;
+    if(prevPillow<0){ prevPillow=s.pillowCount||0; prevChimney=s.chimneyCount||0; prevFlash=s.townFlash||0; curStage=s.stage||0; return; }
+    if((s.pillowCount||0)>prevPillow) duck(0.52,0.035,0.240,0.950);
+    else if((s.chimneyCount||0)>prevChimney) duck(0.72,0.025,0.120,0.550);
+    prevPillow=s.pillowCount||0; prevChimney=s.chimneyCount||0;
+    var st=s.stage||0;
+    if(st!==curStage){ curStage=st; setScene(STAGE_MULT[st], STAGE_RAMP[st]); }
+    var fl=s.townFlash||0, now=performance.now();
+    if(prevFlash<=0.01 && fl>0.01 && now>=flashCooldownUntil){
+      flashCooldownUntil=now+2000;
+      var mult=Math.min(1.30, STAGE_MULT[curStage]*1.15);
+      setScene(mult, 0.35);
+      setTimeout(function(){ setScene(STAGE_MULT[curStage], 2.20); }, (0.35+0.50)*1000);
+    }
+    prevFlash=fl;
+  }
+  function fetchWithRetry(url, attempt){
+    var ctrl=new AbortController(); var to=setTimeout(function(){ctrl.abort();},8000);
+    return fetch(url,{signal:ctrl.signal}).then(function(r){
+      clearTimeout(to);
+      if(!r.ok){ var e=new Error('http '+r.status); e.noRetry=(r.status===403||r.status===404); throw e; }
+      return r.arrayBuffer();
+    }).catch(function(e){
+      clearTimeout(to);
+      if(e.noRetry || attempt>=3) throw e;
+      var delays=[1000,2500,6000];
+      return new Promise(function(res){ setTimeout(res, delays[attempt]); }).then(function(){ return fetchWithRetry(url, attempt+1); });
+    });
+  }
+  function start(){
+    if(started) return; started=true;
+    try{
+      var AC=window.AudioContext||window.webkitAudioContext; if(!AC) return;
+      ctx=new AC();
+      var base=ctx.createGain(); base.gain.value=BASE;
+      sceneGain=ctx.createGain(); sceneGain.gain.value=1; // sceneGain stores absolute (BASE*mult applied in setScene) -> init below
+      sceneGain.gain.value=BASE*STAGE_MULT[0];
+      duckGain=ctx.createGain(); duckGain.gain.value=1;
+      master=ctx.createGain(); master.gain.value=0;
+      // chain: decks -> sceneGain -> duckGain -> master -> destination (base folded into sceneGain values)
+      sceneGain.connect(duckGain); duckGain.connect(master); master.connect(ctx.destination);
+      master.gain.linearRampToValueAtTime(1, ctx.currentTime+2.40);
+      fetchWithRetry('bgm_main.mp3',0).then(function(ab){ return ctx.decodeAudioData(ab); }).then(function(buf){
+        buffer=buf; schedule(); setInterval(poll,100);
+        window.__lyriaBgm={playing:true,ctx:ctx,duration:buf.duration};
+      }).catch(function(e){ console.warn('lyria bgm unavailable', e); window.__lyriaBgm={playing:false,error:String(e)}; });
+    }catch(e){ window.__lyriaBgm={playing:false,error:String(e)}; }
+  }
+  document.addEventListener('pointerdown', start);
+  document.addEventListener('touchstart', start);
+  document.addEventListener('visibilitychange', function(){
+    if(!ctx||!master) return;
+    if(document.hidden){
+      master.gain.cancelScheduledValues(ctx.currentTime);
+      master.gain.setValueAtTime(master.gain.value, ctx.currentTime);
+      master.gain.linearRampToValueAtTime(0, ctx.currentTime+0.18);
+      setTimeout(function(){ if(document.hidden&&ctx) ctx.suspend(); },200);
+    } else if(started && buffer){
+      ctx.resume();
+      master.gain.cancelScheduledValues(ctx.currentTime);
+      master.gain.setValueAtTime(master.gain.value, ctx.currentTime);
+      master.gain.linearRampToValueAtTime(1, ctx.currentTime+0.85);
+    }
+  });
+})();
+
+</script></body></html>
