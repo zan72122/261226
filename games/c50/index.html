@@ -1,0 +1,3381 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<style>
+  * {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 42%, #f6e6cc 0%, #ead1ab 68%, #dcbe92 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  canvas {
+    display: block;
+    touch-action: none;
+    box-shadow: 0 14px 42px rgba(112, 74, 34, 0.24);
+  }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  // Safari / WebKit roundRect フォールバック保証
+  if (!CanvasRenderingContext2D.prototype.roundRect) {
+    CanvasRenderingContext2D.prototype.roundRect = function (x, y, w, h, radii) {
+      let r = [0, 0, 0, 0];
+      if (typeof radii === 'number') {
+        r = [radii, radii, radii, radii];
+      } else if (Array.isArray(radii)) {
+        if (radii.length === 1) r = [radii[0], radii[0], radii[0], radii[0]];
+        else if (radii.length === 2) r = [radii[0], radii[1], radii[0], radii[1]];
+        else if (radii.length >= 4) r = [radii[0], radii[1], radii[2], radii[3]];
+      }
+      const maxR = Math.min(Math.abs(w) * 0.5, Math.abs(h) * 0.5);
+      r = r.map(v => Math.min(Math.max(0, v), maxR));
+      this.moveTo(x + r[0], y);
+      this.lineTo(x + w - r[1], y);
+      this.quadraticCurveTo(x + w, y, x + w, y + r[1]);
+      this.lineTo(x + w, y + h - r[2]);
+      this.quadraticCurveTo(x + w, y + h, x + w - r[2], y + h);
+      this.lineTo(x + r[3], y + h);
+      this.quadraticCurveTo(x, y + h, x, y + h - r[3]);
+      this.lineTo(x, y + r[0]);
+      this.quadraticCurveTo(x, y, x + r[0], y);
+      this.closePath();
+      return this;
+    };
+  }
+
+  // --- 論理座標系と定数（iPad Pro 2020 横画面 1366 x 1024） ---
+  const LW = 1366;
+  const LH = 1024;
+
+  // トレー寸法
+  const TRAY = {
+    x: 203,
+    y: 390,
+    w: 960,
+    h: 560,
+    right: 1163,
+    bottom: 950,
+    rimThick: 22,
+    rimHeight: 28
+  };
+
+  // カゴ寸法（トレー奥の一辺のすぐ下、段差45px下がった位置）
+  const BASKET = {
+    x: 213,
+    y: 115,
+    w: 940,
+    h: 255,
+    right: 1153,
+    bottom: 370,
+    dropStep: 45,
+    cols: 8,
+    rows: 3
+  };
+
+  // カゴ内 8列 × 3段 の等倍整列スロット座標（最大幅104px・最大奥行70pxが歪みなく等倍で収まる配置）
+  const SLOT_START_X = 291;
+  const SLOT_STEP_X = 112; // 291 + 7 * 112 = 1075 (中央 683px 対称)
+  const SLOT_ROW_YS = [165, 236, 307]; // 各段71px間隔
+
+  // スリップ還元用 32 x 20 蓄積密度グリッド
+  const GRID_COLS = 32;
+  const GRID_ROWS = 20;
+  const CELL_W = TRAY.w / GRID_COLS;
+  const CELL_H = TRAY.h / GRID_ROWS;
+  const slipGrid = new Float32Array(GRID_COLS * GRID_ROWS);
+
+  // パン6種類定義（計24個 = 各4個）
+  const BREAD_DEFS = [
+    { type: 'boule',     w: 64,  d: 64,  sheenW: 28, sheenAlpha: 0.036 }, // 丸ブール
+    { type: 'croissant', w: 84,  d: 52,  sheenW: 40, sheenAlpha: 0.052 }, // クロワッサン
+    { type: 'baguette',  w: 104, d: 44,  sheenW: 46, sheenAlpha: 0.032 }, // ミニバゲット
+    { type: 'melon',     w: 72,  d: 70,  sheenW: 34, sheenAlpha: 0.040 }, // メロンパン
+    { type: 'brioche',   w: 86,  d: 54,  sheenW: 42, sheenAlpha: 0.050 }, // ブリオッシュ・コッペ
+    { type: 'bagel',     w: 68,  d: 64,  sheenW: 30, sheenAlpha: 0.036 }  // ゴマベーグル
+  ];
+
+  // トング定数（開始画面で全長220pxが完全に画面内に見える初期位置）
+  const TONG = {
+    length: 220,
+    openGap: 68,
+    closedGap: 14,
+    soundRadius: 260,
+    shadowAlertRadius: 150,
+    dragThreshold: 24,
+    snapDuration: 0.180,
+    initX: 960,
+    initY: 752
+  };
+
+  const MAX_ACTIVE_CRUMBS = 320;
+  const MAX_BASKET_STEAM = 90;
+  const FLOUR_MOTES_COUNT = 36;
+
+  // --- メインCanvas初期化 ---
+  const canvas = document.getElementById('stage');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  let dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  let viewRect = { left: 0, top: 0, width: LW, height: LH };
+
+  function resizeCanvas() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const scale = Math.min(vw / LW, vh / LH);
+    const cssW = Math.round(LW * scale);
+    const cssH = Math.round(LH * scale);
+    canvas.style.width = cssW + 'px';
+    canvas.style.height = cssH + 'px';
+    canvas.width = Math.round(LW * dpr);
+    canvas.height = Math.round(LH * dpr);
+    viewRect = canvas.getBoundingClientRect();
+  }
+  window.addEventListener('resize', resizeCanvas);
+  window.addEventListener('orientationchange', () => setTimeout(resizeCanvas, 100));
+  resizeCanvas();
+
+  // タッチ・ジェスチャ完全制御
+  window.addEventListener('contextmenu', e => e.preventDefault(), { passive: false });
+  document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+  document.addEventListener('gesturestart', e => e.preventDefault(), { passive: false });
+  document.addEventListener('gesturechange', e => e.preventDefault(), { passive: false });
+
+  // --- 数値・乱数ユーティリティ ---
+  const rand = (min, max) => min + Math.random() * (max - min);
+  const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smoothstep = (e0, e1, x) => {
+    const t = clamp((x - e0) / (e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+
+  // --- Web Audio API プロシージャル音響合成 ---
+  const Sound = (() => {
+    let actx = null;
+    let master = null;
+    let noiseBuf = null;
+    let lastSlideTime = 0;
+    let lastPuffTime = 0;
+    let lastWoodTime = 0;
+
+    function init() {
+      if (!actx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        actx = new AC();
+        const comp = actx.createDynamicsCompressor();
+        comp.threshold.value = -14;
+        comp.knee.value = 18;
+        comp.ratio.value = 4;
+        comp.connect(actx.destination);
+
+        master = actx.createGain();
+        master.gain.value = 0.76;
+        master.connect(comp);
+
+        const len = actx.sampleRate * 2;
+        noiseBuf = actx.createBuffer(1, len, actx.sampleRate);
+        const data = noiseBuf.getChannelData(0);
+        let b0 = 0, b1 = 0, b2 = 0;
+        for (let i = 0; i < len; i++) {
+          const w = Math.random() * 2 - 1;
+          b0 = 0.99765 * b0 + w * 0.0990460;
+          b1 = 0.96300 * b1 + w * 0.2965164;
+          b2 = 0.57000 * b2 + w * 1.0526913;
+          data[i] = (b0 + b1 + b2 + w * 0.35) * 0.22;
+        }
+      }
+      if (actx && actx.state === 'suspended') {
+        actx.resume();
+      }
+    }
+
+    function metalClick(time, pitchMul, gainMul) {
+      if (!actx) return;
+      const freqs = [2280, 3690, 5420, 7280, 9100];
+      freqs.forEach((f, idx) => {
+        const osc = actx.createOscillator();
+        const g = actx.createGain();
+        osc.type = idx % 2 === 0 ? 'sine' : 'triangle';
+        const baseF = f * pitchMul * rand(0.985, 1.015);
+        osc.frequency.setValueAtTime(baseF * 1.04, time);
+        osc.frequency.exponentialRampToValueAtTime(baseF, time + 0.012);
+
+        const amp = (0.16 / (1 + idx * 0.55)) * gainMul;
+        g.gain.setValueAtTime(0.0001, time);
+        g.gain.linearRampToValueAtTime(amp, time + 0.0018);
+        g.gain.exponentialRampToValueAtTime(0.0001, time + 0.032 + idx * 0.006);
+
+        osc.connect(g);
+        g.connect(master);
+        osc.start(time);
+        osc.stop(time + 0.075);
+      });
+
+      if (noiseBuf) {
+        const src = actx.createBufferSource();
+        src.buffer = noiseBuf;
+        const bp = actx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 4600 * pitchMul;
+        bp.Q.value = 3.2;
+        const g = actx.createGain();
+        g.gain.setValueAtTime(0.0001, time);
+        g.gain.linearRampToValueAtTime(0.24 * gainMul, time + 0.0012);
+        g.gain.exponentialRampToValueAtTime(0.0001, time + 0.016);
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(master);
+        src.start(time, rand(0, 1.5), 0.03);
+      }
+    }
+
+    // トングの「カチカチッ」（約75ms間隔の硬質金属クリック2連音）
+    function playTongClack() {
+      init();
+      if (!actx) return;
+      const now = actx.currentTime + 0.004;
+      metalClick(now, 0.98, 0.88);
+      metalClick(now + 0.075, 1.06, 1.05);
+    }
+
+    // パンがトレーを滑る「サッ」という乾いた摩擦音
+    function playBreadSlide(intensity = 1) {
+      if (!actx || !noiseBuf) return;
+      const now = actx.currentTime;
+      if (now - lastSlideTime < 0.045) return;
+      lastSlideTime = now;
+
+      const src = actx.createBufferSource();
+      src.buffer = noiseBuf;
+
+      const bp = actx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(rand(1450, 1950), now);
+      bp.frequency.exponentialRampToValueAtTime(rand(950, 1300), now + 0.22);
+      bp.Q.value = 1.1;
+
+      const hp = actx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 650;
+
+      const g = actx.createGain();
+      const vol = clamp(0.08 * intensity, 0.025, 0.14);
+      const dur = rand(0.16, 0.25);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(vol, now + 0.024);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      src.connect(bp);
+      bp.connect(hp);
+      hp.connect(g);
+      g.connect(master);
+      src.start(now, rand(0, 1.4), dur + 0.03);
+    }
+
+    // パン同士の「ポフッ」という柔らかい衝突音
+    function playBreadPuff(intensity = 1) {
+      if (!actx || !noiseBuf) return;
+      const now = actx.currentTime;
+      if (now - lastPuffTime < 0.025) return;
+      lastPuffTime = now;
+
+      const vol = clamp(intensity, 0.25, 1.0);
+      const osc = actx.createOscillator();
+      osc.type = 'sine';
+      const f0 = rand(150, 185);
+      osc.frequency.setValueAtTime(f0, now);
+      osc.frequency.exponentialRampToValueAtTime(f0 * 0.48, now + 0.065);
+
+      const og = actx.createGain();
+      og.gain.setValueAtTime(0.0001, now);
+      og.gain.linearRampToValueAtTime(0.16 * vol, now + 0.006);
+      og.gain.exponentialRampToValueAtTime(0.0001, now + 0.072);
+
+      osc.connect(og);
+      og.connect(master);
+      osc.start(now);
+      osc.stop(now + 0.08);
+
+      const src = actx.createBufferSource();
+      src.buffer = noiseBuf;
+      const lp = actx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(480, now);
+      lp.frequency.exponentialRampToValueAtTime(220, now + 0.055);
+      const ng = actx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.15 * vol, now + 0.005);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.058);
+
+      src.connect(lp);
+      lp.connect(ng);
+      ng.connect(master);
+      src.start(now, rand(0, 1.5), 0.07);
+    }
+
+    // 縁に当たる「コトン」という木枠反響音
+    function playRimKnock(intensity = 1) {
+      if (!actx) return;
+      const now = actx.currentTime;
+      if (now - lastWoodTime < 0.025) return;
+      lastWoodTime = now;
+
+      const vol = clamp(intensity, 0.3, 1.0);
+      const base = rand(195, 230);
+      const modes = [
+        { ratio: 1.0, amp: 0.22, dec: 0.085 },
+        { ratio: 2.18, amp: 0.12, dec: 0.055 },
+        { ratio: 3.45, amp: 0.06, dec: 0.032 }
+      ];
+
+      modes.forEach(m => {
+        const osc = actx.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(base * m.ratio * 1.08, now);
+        osc.frequency.exponentialRampToValueAtTime(base * m.ratio * 0.92, now + m.dec);
+
+        const g = actx.createGain();
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(m.amp * vol, now + 0.003);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + m.dec);
+
+        osc.connect(g);
+        g.connect(master);
+        osc.start(now);
+        osc.stop(now + m.dec + 0.01);
+      });
+    }
+
+    // カゴに収まる「カサッ、コトン」という着地音
+    function playBasketLand() {
+      if (!actx) return;
+      const now = actx.currentTime;
+
+      if (noiseBuf) {
+        const src = actx.createBufferSource();
+        src.buffer = noiseBuf;
+        const bp = actx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(rand(2200, 2700), now);
+        bp.Q.value = 1.4;
+        const g = actx.createGain();
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(0.11, now + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(master);
+        src.start(now, rand(0, 1.4), 0.09);
+      }
+
+      const t2 = now + 0.038;
+      const f0 = rand(142, 168);
+      [1.0, 2.12].forEach((ratio, i) => {
+        const osc = actx.createOscillator();
+        osc.type = i === 0 ? 'sine' : 'triangle';
+        osc.frequency.setValueAtTime(f0 * ratio * 1.1, t2);
+        osc.frequency.exponentialRampToValueAtTime(f0 * ratio * 0.84, t2 + 0.095);
+
+        const g = actx.createGain();
+        g.gain.setValueAtTime(0.0001, t2);
+        g.gain.linearRampToValueAtTime(i === 0 ? 0.20 : 0.08, t2 + 0.005);
+        g.gain.exponentialRampToValueAtTime(0.0001, t2 + (i === 0 ? 0.105 : 0.065));
+
+        osc.connect(g);
+        g.connect(master);
+        osc.start(t2);
+        osc.stop(t2 + 0.12);
+      });
+    }
+
+    // 最後の1個がカゴに入った瞬間の短いファンファーレ（温かみのあるブラス＆グロッケン合成）
+    function playFanfare() {
+      init();
+      if (!actx) return;
+      const t0 = actx.currentTime + 0.04;
+
+      function brassNote(freq, startOff, dur, gainAmt, withBell) {
+        const st = t0 + startOff;
+        const osc1 = actx.createOscillator();
+        const osc2 = actx.createOscillator();
+        osc1.type = 'triangle';
+        osc2.type = 'sawtooth';
+        osc1.frequency.setValueAtTime(freq, st);
+        osc2.frequency.setValueAtTime(freq * 1.0025, st);
+
+        const lp = actx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(freq * 2.1, st);
+        lp.frequency.linearRampToValueAtTime(freq * 4.6, st + 0.028);
+        lp.frequency.exponentialRampToValueAtTime(freq * 2.4, st + dur);
+        lp.Q.value = 1.3;
+
+        const g1 = actx.createGain();
+        const g2 = actx.createGain();
+        g1.gain.value = 0.68;
+        g2.gain.value = 0.32;
+
+        const env = actx.createGain();
+        env.gain.setValueAtTime(0.0001, st);
+        env.gain.linearRampToValueAtTime(gainAmt, st + 0.018);
+        env.gain.setValueAtTime(gainAmt * 0.88, st + Math.min(0.06, dur * 0.4));
+        env.gain.exponentialRampToValueAtTime(0.0001, st + dur + 0.06);
+
+        osc1.connect(g1);
+        osc2.connect(g2);
+        g1.connect(lp);
+        g2.connect(lp);
+        lp.connect(env);
+        env.connect(master);
+
+        osc1.start(st);
+        osc2.start(st);
+        osc1.stop(st + dur + 0.08);
+        osc2.stop(st + dur + 0.08);
+
+        if (withBell) {
+          const bell = actx.createOscillator();
+          bell.type = 'sine';
+          bell.frequency.setValueAtTime(freq * 2.0, st);
+          const bg = actx.createGain();
+          bg.gain.setValueAtTime(0.0001, st);
+          bg.gain.linearRampToValueAtTime(gainAmt * 0.38, st + 0.006);
+          bg.gain.exponentialRampToValueAtTime(0.0001, st + Math.min(0.32, dur + 0.12));
+          bell.connect(bg);
+          bg.connect(master);
+          bell.start(st);
+          bell.stop(st + Math.min(0.35, dur + 0.15));
+        }
+      }
+
+      // 明るく軽快なファンファーレ旋律 (C5 -> E5 -> G5 -> C6 -> G5 -> C6)
+      brassNote(523.25, 0.00, 0.11, 0.15, true);
+      brassNote(659.25, 0.11, 0.11, 0.16, true);
+      brassNote(783.99, 0.22, 0.11, 0.17, true);
+      brassNote(1046.50, 0.34, 0.19, 0.19, true);
+      brassNote(783.99, 0.55, 0.10, 0.15, false);
+      brassNote(1046.50, 0.67, 0.78, 0.20, true);
+
+      // 祝祭感のある和音伴奏
+      brassNote(523.25, 0.34, 0.18, 0.08, false);
+      brassNote(659.25, 0.34, 0.18, 0.08, false);
+      brassNote(493.88, 0.55, 0.10, 0.07, false);
+      brassNote(587.33, 0.55, 0.10, 0.07, false);
+      brassNote(261.63, 0.67, 0.80, 0.11, false);
+      brassNote(523.25, 0.67, 0.80, 0.10, false);
+      brassNote(659.25, 0.67, 0.80, 0.10, false);
+      brassNote(783.99, 0.67, 0.80, 0.10, false);
+    }
+
+    return { init, playTongClack, playBreadSlide, playBreadPuff, playRimKnock, playBasketLand, playFanfare };
+  })();
+
+  // --- オフスクリーンCanvas群の構築 ---
+  function createOffscreen(w, h, scale = 2) {
+    const c = document.createElement('canvas');
+    c.width = Math.round(w * scale);
+    c.height = Math.round(h * scale);
+    const cx = c.getContext('2d');
+    cx.scale(scale, scale);
+    return { canvas: c, ctx: cx, w, h, scale };
+  }
+
+  // 1. 明るい木目の周囲テーブル（tableLayer）とトレー底面（trayBaseLayer）を分離して段差影の前後関係を正確に表現
+  const tableLayer = createOffscreen(LW, LH, 1.5);
+  const trayBaseLayer = createOffscreen(LW, LH, 1.5);
+
+  function bakeTableAndTrayBase() {
+    // --- 周囲のテーブル（明るいメープル・ナチュラルオーク木目） ---
+    {
+      const g = tableLayer.ctx;
+      const tableGrad = g.createLinearGradient(0, 0, LW * 0.25, LH);
+      tableGrad.addColorStop(0, '#f8ebd4');
+      tableGrad.addColorStop(0.48, '#f1dcc0');
+      tableGrad.addColorStop(1, '#e6caa3');
+      g.fillStyle = tableGrad;
+      g.fillRect(0, 0, LW, LH);
+
+      // 明るい天板の板目シーム（優しい木製カウンターの継ぎ目）
+      const plankYs = [155, 345, 555, 775, 965];
+      g.save();
+      plankYs.forEach(py => {
+        g.strokeStyle = 'rgba(176, 126, 72, 0.16)';
+        g.lineWidth = 1.4;
+        g.beginPath();
+        g.moveTo(0, py);
+        g.lineTo(LW, py);
+        g.stroke();
+
+        g.strokeStyle = 'rgba(255, 250, 240, 0.45)';
+        g.lineWidth = 1.2;
+        g.beginPath();
+        g.moveTo(0, py + 1.5);
+        g.lineTo(LW, py + 1.5);
+        g.stroke();
+      });
+
+      // 明るい木目ライン
+      for (let i = 0; i < 135; i++) {
+        const y = (i / 135) * LH + rand(-3, 3);
+        g.strokeStyle = i % 2 === 0
+          ? 'rgba(186, 136, 80, 0.13)'
+          : 'rgba(255, 251, 242, 0.32)';
+        g.lineWidth = rand(1.0, 3.2);
+        g.beginPath();
+        g.moveTo(0, y);
+        g.bezierCurveTo(
+          LW * 0.33, y + rand(-6, 6),
+          LW * 0.66, y + rand(-6, 6),
+          LW, y + rand(-4, 4)
+        );
+        g.stroke();
+      }
+      g.restore();
+    }
+
+    // --- トレー本体の外周落ち影と明るいハニービーチ材トレー底面 ---
+    {
+      const g = trayBaseLayer.ctx;
+      g.clearRect(0, 0, LW, LH);
+
+      // トレー左右・手前が明るいテーブルに落とす柔らかな立体影
+      g.save();
+      g.shadowColor = 'rgba(92, 54, 18, 0.30)';
+      g.shadowBlur = 24;
+      g.shadowOffsetX = 6;
+      g.shadowOffsetY = 14;
+      g.fillStyle = 'rgba(110, 68, 28, 0.24)';
+      g.beginPath();
+      g.roundRect(
+        TRAY.x - TRAY.rimThick,
+        TRAY.y,
+        TRAY.w + TRAY.rimThick * 2,
+        TRAY.h + TRAY.rimThick + 8,
+        10
+      );
+      g.fill();
+      g.restore();
+
+      // トレー底面（温かく明るいハニーウッド）
+      g.save();
+      g.beginPath();
+      g.rect(TRAY.x, TRAY.y, TRAY.w, TRAY.h);
+      g.clip();
+
+      const trayGrad = g.createLinearGradient(TRAY.x, TRAY.y, TRAY.x + TRAY.w * 0.25, TRAY.bottom);
+      trayGrad.addColorStop(0, '#deb683');
+      trayGrad.addColorStop(0.52, '#d5aa74');
+      trayGrad.addColorStop(1, '#c89b63');
+      g.fillStyle = trayGrad;
+      g.fillRect(TRAY.x, TRAY.y, TRAY.w, TRAY.h);
+
+      // きめ細かな木目
+      for (let i = 0; i < 145; i++) {
+        const y = TRAY.y + (i / 145) * TRAY.h;
+        g.strokeStyle = i % 3 === 0
+          ? 'rgba(138, 86, 38, 0.11)'
+          : 'rgba(255, 238, 208, 0.17)';
+        g.lineWidth = rand(0.8, 2.3);
+        g.beginPath();
+        g.moveTo(TRAY.x, y);
+        g.bezierCurveTo(
+          TRAY.x + TRAY.w * 0.35, y + rand(-3.5, 3.5),
+          TRAY.x + TRAY.w * 0.7, y + rand(-3.5, 3.5),
+          TRAY.right, y + rand(-2.5, 2.5)
+        );
+        g.stroke();
+      }
+
+      // 左右と手前の立ち上がり縁がトレー底面に落とす内側シャドウ
+      const leftSh = g.createLinearGradient(TRAY.x, 0, TRAY.x + 24, 0);
+      leftSh.addColorStop(0, 'rgba(92, 52, 18, 0.24)');
+      leftSh.addColorStop(1, 'rgba(92, 52, 18, 0)');
+      g.fillStyle = leftSh;
+      g.fillRect(TRAY.x, TRAY.y, 24, TRAY.h);
+
+      const rightSh = g.createLinearGradient(TRAY.right, 0, TRAY.right - 20, 0);
+      rightSh.addColorStop(0, 'rgba(92, 52, 18, 0.18)');
+      rightSh.addColorStop(1, 'rgba(92, 52, 18, 0)');
+      g.fillStyle = rightSh;
+      g.fillRect(TRAY.right - 20, TRAY.y, 20, TRAY.h);
+
+      const botSh = g.createLinearGradient(0, TRAY.bottom, 0, TRAY.bottom - 22);
+      botSh.addColorStop(0, 'rgba(92, 52, 18, 0.22)');
+      botSh.addColorStop(1, 'rgba(92, 52, 18, 0)');
+      g.fillStyle = botSh;
+      g.fillRect(TRAY.x, TRAY.bottom - 22, TRAY.w, 22);
+
+      // 奥の開口部（口元 Y = 390）が下へ落ち込む面取りスロープ表現（縁がなく奥へ落ちる誘導感）
+      const lipSlope = g.createLinearGradient(0, TRAY.y, 0, TRAY.y + 18);
+      lipSlope.addColorStop(0, 'rgba(112, 66, 24, 0.26)');
+      lipSlope.addColorStop(0.22, 'rgba(255, 240, 208, 0.52)');
+      lipSlope.addColorStop(1, 'rgba(255, 240, 208, 0)');
+      g.fillStyle = lipSlope;
+      g.fillRect(TRAY.x, TRAY.y, TRAY.w, 18);
+
+      g.restore();
+    }
+  }
+  bakeTableAndTrayBase();
+
+  // 2. カゴのオフスクリーン描画（明るい籐編みカゴ ＋ 赤と白のギンガムチェック敷布 ＋ 8×3等倍スロットの柔らかなくぼみ）
+  const basketBackLayer = createOffscreen(BASKET.w + 40, BASKET.h + 40, 2);
+  const basketClothLayer = createOffscreen(BASKET.w + 40, BASKET.h + 40, 2);
+  const basketFrontRimLayer = createOffscreen(BASKET.w + 40, BASKET.h + 40, 2);
+
+  function bakeBasketLayers() {
+    const ox = 20, oy = 20;
+    const bw = BASKET.w, bh = BASKET.h;
+
+    // 背面カゴ本体（明るいナチュラルラタン編みカゴ）
+    {
+      const g = basketBackLayer.ctx;
+      g.fillStyle = 'rgba(96, 58, 22, 0.26)';
+      g.beginPath();
+      g.roundRect(ox - 2, oy + 7, bw + 10, bh + 12, 28);
+      g.fill();
+
+      const baseG = g.createLinearGradient(ox, oy, ox, oy + bh);
+      baseG.addColorStop(0, '#b57d46');
+      baseG.addColorStop(0.5, '#cc945b');
+      baseG.addColorStop(1, '#9f6936');
+      g.fillStyle = baseG;
+      g.beginPath();
+      g.roundRect(ox, oy, bw, bh, 26);
+      g.fill();
+
+      g.save();
+      g.beginPath();
+      g.roundRect(ox + 3, oy + 3, bw - 6, bh - 6, 23);
+      g.clip();
+
+      const rowH = 11;
+      const colW = 26;
+      for (let r = 0; r < Math.ceil(bh / rowH) + 1; r++) {
+        const ry = oy + r * rowH;
+        for (let c = -1; c < Math.ceil(bw / colW) + 1; c++) {
+          const rx = ox + c * colW + (r % 2) * (colW * 0.5);
+          const wg = g.createLinearGradient(rx, ry, rx + colW, ry + rowH);
+          wg.addColorStop(0, '#9e6835');
+          wg.addColorStop(0.48, '#dfa972');
+          wg.addColorStop(0.85, '#bd844c');
+          wg.addColorStop(1, '#8c5828');
+          g.fillStyle = wg;
+          g.beginPath();
+          g.roundRect(rx + 1, ry + 1, colW - 2, rowH - 1.5, 3.5);
+          g.fill();
+        }
+      }
+      g.restore();
+
+      // カゴ外周の明るい編み縁
+      g.strokeStyle = '#cc955d';
+      g.lineWidth = 14;
+      g.beginPath();
+      g.roundRect(ox + 7, oy + 7, bw - 14, bh - 14, 21);
+      g.stroke();
+
+      g.save();
+      for (let x = ox + 22; x < ox + bw - 22; x += 18) {
+        const rg = g.createLinearGradient(x, oy, x + 14, oy + 16);
+        rg.addColorStop(0, '#ecc08e');
+        rg.addColorStop(0.6, '#c48b52');
+        rg.addColorStop(1, '#935e2c');
+        g.fillStyle = rg;
+        g.beginPath();
+        g.ellipse(x, oy + 8, 9, 6.5, 0.18, 0, Math.PI * 2);
+        g.fill();
+      }
+      g.restore();
+    }
+
+    // 内側に敷かれた「赤と白のギンガムチェック」の敷布
+    {
+      const g = basketClothLayer.ctx;
+      const padX = 15, padY = 13;
+      const cx = ox + padX, cy = oy + padY;
+      const cw = bw - padX * 2, ch = bh - padY * 2;
+
+      g.save();
+      g.beginPath();
+      g.moveTo(cx + 22, cy + 1);
+      g.bezierCurveTo(cx + cw * 0.28, cy - 3, cx + cw * 0.72, cy + 3, cx + cw - 22, cy + 1);
+      g.quadraticCurveTo(cx + cw + 4, cy + 3, cx + cw + 2, cy + 24);
+      g.bezierCurveTo(cx + cw - 2, cy + ch * 0.4, cx + cw + 3, cy + ch * 0.7, cx + cw - 1, cy + ch - 20);
+      g.quadraticCurveTo(cx + cw - 3, cy + ch + 2, cx + cw - 24, cy + ch + 1);
+      g.bezierCurveTo(cx + cw * 0.68, cy + ch - 2, cx + cw * 0.32, cy + ch + 2, cx + 24, cy + ch);
+      g.quadraticCurveTo(cx + 2, cy + ch + 1, cx + 1, cy + ch - 20);
+      g.bezierCurveTo(cx - 2, cy + ch * 0.65, cx + 3, cy + ch * 0.35, cx, cy + 24);
+      g.quadraticCurveTo(cx - 1, cy + 3, cx + 22, cy + 1);
+      g.closePath();
+
+      g.shadowColor = 'rgba(85, 45, 14, 0.26)';
+      g.shadowBlur = 8;
+      g.shadowOffsetY = 3;
+
+      // 明るいクリーンホワイトのベース生地
+      g.fillStyle = '#fffdf9';
+      g.fill();
+
+      g.shadowColor = 'transparent';
+      g.clip();
+
+      // 赤と白のギンガムチェック（縦ストライプ×横ストライプの重なりで白・淡赤・濃赤の3階調チェックを構成）
+      const checkSize = 16;
+      // 横の赤帯
+      g.fillStyle = 'rgba(232, 64, 64, 0.43)';
+      for (let y = cy - 4; y < cy + ch + checkSize; y += checkSize * 2) {
+        g.fillRect(cx - 6, y, cw + 12, checkSize);
+      }
+      // 縦の赤帯（交差部が深いギンガムレッドになる）
+      for (let x = cx - 4; x < cx + cw + checkSize; x += checkSize * 2) {
+        g.fillRect(x, cy - 6, checkSize, ch + 12);
+      }
+
+      // コットン生地の繊細な織り目
+      g.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+      g.lineWidth = 0.7;
+      for (let x = cx; x < cx + cw; x += 4) {
+        g.beginPath();
+        g.moveTo(x, cy);
+        g.lineTo(x, cy + ch);
+        g.stroke();
+      }
+      for (let y = cy; y < cy + ch; y += 4) {
+        g.beginPath();
+        g.moveTo(cx, y);
+        g.lineTo(cx + cw, y);
+        g.stroke();
+      }
+
+      // 8列 × 3段 の等倍スロット位置に柔らかな布の受けくぼみ陰影を添える
+      for (let r = 0; r < BASKET.rows; r++) {
+        const sy = (SLOT_ROW_YS[r] - BASKET.y) + oy;
+        for (let c = 0; c < BASKET.cols; c++) {
+          const sx = (SLOT_START_X + c * SLOT_STEP_X - BASKET.x) + ox;
+          const pg = g.createRadialGradient(sx, sy + 2, 6, sx, sy, 44);
+          pg.addColorStop(0, 'rgba(145, 58, 48, 0.11)');
+          pg.addColorStop(0.7, 'rgba(145, 58, 48, 0.04)');
+          pg.addColorStop(1, 'rgba(255, 255, 255, 0)');
+          g.fillStyle = pg;
+          g.beginPath();
+          g.ellipse(sx, sy, 45, 28, 0, 0, Math.PI * 2);
+          g.fill();
+        }
+      }
+
+      // 布端の立体的なハイライト＆カゴ内壁沿いの柔らかな陰影
+      const innerRimG = g.createLinearGradient(0, cy, 0, cy + ch);
+      innerRimG.addColorStop(0, 'rgba(120, 52, 36, 0.16)');
+      innerRimG.addColorStop(0.14, 'rgba(255, 255, 255, 0.14)');
+      innerRimG.addColorStop(0.86, 'rgba(255, 255, 255, 0.08)');
+      innerRimG.addColorStop(1, 'rgba(120, 52, 36, 0.18)');
+      g.fillStyle = innerRimG;
+      g.fillRect(cx, cy, cw, ch);
+
+      g.strokeStyle = 'rgba(140, 74, 46, 0.22)';
+      g.lineWidth = 7;
+      g.beginPath();
+      g.roundRect(cx + 3, cy + 3, cw - 6, ch - 6, 16);
+      g.stroke();
+      g.restore();
+    }
+
+    // カゴ手前側の編み縁レイヤー
+    {
+      const g = basketFrontRimLayer.ctx;
+      const ry = oy + bh - 15;
+      const rimBg = g.createLinearGradient(0, ry - 3, 0, ry + 16);
+      rimBg.addColorStop(0, '#e2b27e');
+      rimBg.addColorStop(0.52, '#bc834c');
+      rimBg.addColorStop(1, '#875426');
+      g.fillStyle = rimBg;
+      g.beginPath();
+      g.roundRect(ox + 6, ry, bw - 12, 15, 8);
+      g.fill();
+
+      for (let x = ox + 18; x < ox + bw - 16; x += 18) {
+        const rg = g.createLinearGradient(x, ry - 1, x + 14, ry + 14);
+        rg.addColorStop(0, '#f0c596');
+        rg.addColorStop(0.55, '#c58c53');
+        rg.addColorStop(1, '#8c5728');
+        g.fillStyle = rg;
+        g.beginPath();
+        g.ellipse(x, ry + 7.5, 9.5, 6.8, 0.16, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+  }
+  bakeBasketLayers();
+
+  // 3. トレー永続蓄積用オフスクリーンCanvas（バターの艶筋 ＋ 焼き付け粉・パンくず・ゴマ粒）
+  const sheenLayer = createOffscreen(TRAY.w, TRAY.h, 1.5);
+  const bakedCrumbLayer = createOffscreen(TRAY.w, TRAY.h, 2);
+
+  // --- パン6種類×個体差の高精細プロシージャルスプライト生成（等倍描画基準） ---
+  const SPRITE_W = 140;
+  const SPRITE_H = 110;
+
+  function createBreadSprite(def, seed) {
+    const off = createOffscreen(SPRITE_W, SPRITE_H, 2);
+    const g = off.ctx;
+    const cx = SPRITE_W * 0.5;
+    const cy = SPRITE_H * 0.5;
+    const rx = def.w * 0.5;
+    const ry = def.d * 0.5;
+
+    let s = Math.floor(seed * 99991) + 17;
+    const srand = () => {
+      s = (s * 16807) % 2147483647;
+      return (s - 1) / 2147483646;
+    };
+    const sr = (a, b) => a + srand() * (b - a);
+
+    if (def.type === 'boule') {
+      // 丸ブール (64x64): 十字のクープと白い打ち粉
+      g.save();
+      g.beginPath();
+      const pts = 24;
+      for (let i = 0; i <= pts; i++) {
+        const ang = (i / pts) * Math.PI * 2;
+        const wob = 1 + Math.sin(ang * 3 + seed * 6) * 0.020 + Math.cos(ang * 5 - seed * 4) * 0.014;
+        const px = cx + Math.cos(ang) * rx * wob;
+        const py = cy + Math.sin(ang) * ry * wob;
+        if (i === 0) g.moveTo(px, py); else g.lineTo(px, py);
+      }
+      g.closePath();
+
+      const grad = g.createRadialGradient(cx - rx * 0.22, cy - ry * 0.24, 3, cx, cy, rx * 1.05);
+      grad.addColorStop(0, '#eea952');
+      grad.addColorStop(0.52, '#cf8030');
+      grad.addColorStop(0.84, '#a2581c');
+      grad.addColorStop(1, '#793c0f');
+      g.fillStyle = grad;
+      g.fill();
+      g.clip();
+
+      for (let i = 0; i < 95; i++) {
+        const a = sr(0, Math.PI * 2);
+        const r = Math.sqrt(srand()) * rx * 0.96;
+        g.fillStyle = srand() > 0.5 ? 'rgba(90, 38, 8, 0.16)' : 'rgba(255, 220, 156, 0.16)';
+        g.beginPath();
+        g.arc(cx + Math.cos(a) * r, cy + Math.sin(a) * r, sr(0.6, 1.9), 0, Math.PI * 2);
+        g.fill();
+      }
+
+      for (let i = 0; i < 240; i++) {
+        const a = sr(0, Math.PI * 2);
+        const r = Math.pow(srand(), 0.62) * rx * 0.93;
+        const px = cx + Math.cos(a) * r;
+        const py = cy + Math.sin(a) * r;
+        if (Math.abs(px - cx) < 5 || Math.abs(py - cy) < 5) continue;
+        g.fillStyle = `rgba(255, 252, 246, ${sr(0.12, 0.38)})`;
+        g.beginPath();
+        g.arc(px, py, sr(0.7, 2.3), 0, Math.PI * 2);
+        g.fill();
+      }
+
+      const drawCoupe = (rot) => {
+        g.save();
+        g.translate(cx, cy);
+        g.rotate(rot);
+        g.fillStyle = '#6e320a';
+        g.beginPath();
+        g.ellipse(0, -1.2, rx * 0.72, 5.4, 0, 0, Math.PI * 2);
+        g.fill();
+        const cg = g.createLinearGradient(0, -4, 0, 4);
+        cg.addColorStop(0, '#dd9a48');
+        cg.addColorStop(0.5, '#fce6b8');
+        cg.addColorStop(1, '#e8ae5b');
+        g.fillStyle = cg;
+        g.beginPath();
+        g.moveTo(-rx * 0.68, 0);
+        g.quadraticCurveTo(0, -4.6, rx * 0.68, 0);
+        g.quadraticCurveTo(0, 4.2, -rx * 0.68, 0);
+        g.fill();
+        g.restore();
+      };
+      drawCoupe(sr(-0.10, 0.10));
+      drawCoupe(Math.PI * 0.5 + sr(-0.10, 0.10));
+      g.restore();
+    }
+
+    else if (def.type === 'croissant') {
+      // クロワッサン (84x52): 層状の三日月形と強いバターの照り
+      g.save();
+      g.translate(cx, cy);
+      const layers = [
+        { x: -31, y: 7,  rx: 12, ry: 9,  rot: -0.58 },
+        { x:  31, y: 7,  rx: 12, ry: 9,  rot:  0.58 },
+        { x: -18, y: 1,  rx: 16, ry: 15, rot: -0.28 },
+        { x:  18, y: 1,  rx: 16, ry: 15, rot:  0.28 },
+        { x:   0, y: -3, rx: 19, ry: 21, rot:  0.0  }
+      ];
+
+      layers.forEach((L, idx) => {
+        g.save();
+        g.translate(L.x, L.y);
+        g.rotate(L.rot);
+
+        g.fillStyle = 'rgba(72, 28, 4, 0.40)';
+        g.beginPath();
+        g.ellipse(0, 1.5, L.rx + 1.2, L.ry + 1.0, 0, 0, Math.PI * 2);
+        g.fill();
+
+        const lg = g.createRadialGradient(-L.rx * 0.25, -L.ry * 0.3, 2, 0, 0, Math.max(L.rx, L.ry) * 1.15);
+        lg.addColorStop(0, idx === 4 ? '#f9c46a' : '#f2af52');
+        lg.addColorStop(0.48, '#d27a26');
+        lg.addColorStop(0.85, '#9b4b11');
+        lg.addColorStop(1, '#703007');
+        g.fillStyle = lg;
+        g.beginPath();
+        g.ellipse(0, 0, L.rx, L.ry, 0, 0, Math.PI * 2);
+        g.fill();
+
+        g.strokeStyle = 'rgba(255, 228, 168, 0.40)';
+        g.lineWidth = 1.1;
+        g.beginPath();
+        g.ellipse(0, -0.5, L.rx * 0.88, L.ry * 0.88, 0, -Math.PI * 0.85, -Math.PI * 0.15);
+        g.stroke();
+
+        g.fillStyle = idx === 4 ? 'rgba(255, 252, 232, 0.60)' : 'rgba(255, 248, 222, 0.46)';
+        g.beginPath();
+        g.ellipse(-L.rx * 0.14, -L.ry * 0.34, L.rx * 0.52, L.ry * 0.22, -0.15, 0, Math.PI * 2);
+        g.fill();
+        g.restore();
+      });
+      g.restore();
+    }
+
+    else if (def.type === 'baguette') {
+      // ミニバゲット (104x44): 斜め3本のクープが入った細長形
+      g.save();
+      g.beginPath();
+      g.moveTo(cx - rx, cy);
+      g.bezierCurveTo(cx - rx, cy - ry * 1.06, cx - rx * 0.45, cy - ry, cx, cy - ry);
+      g.bezierCurveTo(cx + rx * 0.45, cy - ry, cx + rx, cy - ry * 1.06, cx + rx, cy);
+      g.bezierCurveTo(cx + rx, cy + ry * 1.06, cx + rx * 0.45, cy + ry, cx, cy + ry);
+      g.bezierCurveTo(cx - rx * 0.45, cy + ry, cx - rx, cy + ry * 1.06, cx - rx, cy);
+      g.closePath();
+
+      const bg = g.createLinearGradient(cx, cy - ry, cx, cy + ry);
+      bg.addColorStop(0, '#a85c20');
+      bg.addColorStop(0.28, '#e39b46');
+      bg.addColorStop(0.55, '#ecac58');
+      bg.addColorStop(0.85, '#bd6e28');
+      bg.addColorStop(1, '#824312');
+      g.fillStyle = bg;
+      g.fill();
+      g.clip();
+
+      const endL = g.createRadialGradient(cx - rx, cy, 2, cx - rx, cy, 28);
+      endL.addColorStop(0, 'rgba(92, 38, 8, 0.50)');
+      endL.addColorStop(1, 'rgba(92, 38, 8, 0)');
+      g.fillStyle = endL;
+      g.fillRect(cx - rx, cy - ry, 32, ry * 2);
+
+      const endR = g.createRadialGradient(cx + rx, cy, 2, cx + rx, cy, 28);
+      endR.addColorStop(0, 'rgba(92, 38, 8, 0.50)');
+      endR.addColorStop(1, 'rgba(92, 38, 8, 0)');
+      g.fillStyle = endR;
+      g.fillRect(cx + rx - 32, cy - ry, 32, ry * 2);
+
+      for (let i = 0; i < 130; i++) {
+        const px = cx + sr(-rx * 0.9, rx * 0.9);
+        const py = cy + (srand() > 0.5 ? 1 : -1) * sr(ry * 0.35, ry * 0.9);
+        g.fillStyle = `rgba(255, 251, 242, ${sr(0.09, 0.27)})`;
+        g.beginPath();
+        g.arc(px, py, sr(0.7, 2.0), 0, Math.PI * 2);
+        g.fill();
+      }
+
+      [-25, 0, 25].forEach(offX => {
+        g.save();
+        g.translate(cx + offX, cy - 0.5);
+        g.rotate(-0.46);
+        g.fillStyle = '#6c2f09';
+        g.beginPath();
+        g.ellipse(0, -2.2, 16.5, 5.5, 0, 0, Math.PI * 2);
+        g.fill();
+        const cg = g.createLinearGradient(0, -4.5, 0, 4.5);
+        cg.addColorStop(0, '#dc9640');
+        cg.addColorStop(0.45, '#fbe6b8');
+        cg.addColorStop(1, '#e8ac58');
+        g.fillStyle = cg;
+        g.beginPath();
+        g.moveTo(-15.5, 0);
+        g.quadraticCurveTo(0, -5.2, 15.5, 0);
+        g.quadraticCurveTo(0, 4.4, -15.5, 0);
+        g.fill();
+        g.strokeStyle = 'rgba(255, 235, 190, 0.48)';
+        g.lineWidth = 1;
+        g.beginPath();
+        g.moveTo(-12, -3.2);
+        g.quadraticCurveTo(0, -5.6, 12, -3.2);
+        g.stroke();
+        g.restore();
+      });
+      g.restore();
+    }
+
+    else if (def.type === 'melon') {
+      // メロンパン (72x70): 格子模様の明るいビスケット生地
+      g.save();
+      g.beginPath();
+      const pts = 28;
+      for (let i = 0; i <= pts; i++) {
+        const a = (i / pts) * Math.PI * 2;
+        const wob = 1 + Math.sin(a * 8 + seed * 5) * 0.014;
+        const px = cx + Math.cos(a) * rx * wob;
+        const py = cy + Math.sin(a) * ry * wob;
+        if (i === 0) g.moveTo(px, py); else g.lineTo(px, py);
+      }
+      g.closePath();
+
+      const mg = g.createRadialGradient(cx - rx * 0.22, cy - ry * 0.24, 4, cx, cy, rx * 1.04);
+      mg.addColorStop(0, '#fff3be');
+      mg.addColorStop(0.48, '#f8dc82');
+      mg.addColorStop(0.82, '#e6b450');
+      mg.addColorStop(1, '#bf7d29');
+      g.fillStyle = mg;
+      g.fill();
+      g.clip();
+
+      g.lineCap = 'round';
+      const step = 13.5;
+      for (let k = -3; k <= 3; k++) {
+        const off = k * step;
+        g.strokeStyle = 'rgba(172, 106, 26, 0.50)';
+        g.lineWidth = 2.1;
+        g.beginPath();
+        g.moveTo(cx - rx + off * 0.6, cy + ry * 0.85 + off * 0.6);
+        g.quadraticCurveTo(cx + off * 0.72, cy + off * 0.72 - 5, cx + rx * 0.85 + off * 0.6, cy - ry + off * 0.6);
+        g.stroke();
+
+        g.strokeStyle = 'rgba(255, 252, 228, 0.48)';
+        g.lineWidth = 1.1;
+        g.beginPath();
+        g.moveTo(cx - rx + off * 0.6, cy + ry * 0.85 + off * 0.6 + 1.6);
+        g.quadraticCurveTo(cx + off * 0.72, cy + off * 0.72 - 3.4, cx + rx * 0.85 + off * 0.6, cy - ry + off * 0.6 + 1.6);
+        g.stroke();
+
+        g.strokeStyle = 'rgba(172, 106, 26, 0.50)';
+        g.lineWidth = 2.1;
+        g.beginPath();
+        g.moveTo(cx - rx + off * 0.6, cy - ry * 0.85 - off * 0.6);
+        g.quadraticCurveTo(cx + off * 0.72, cy - off * 0.72 - 5, cx + rx * 0.85 + off * 0.6, cy + ry - off * 0.6);
+        g.stroke();
+      }
+
+      for (let i = 0; i < 160; i++) {
+        const a = sr(0, Math.PI * 2);
+        const r = Math.sqrt(srand()) * rx * 0.92;
+        g.fillStyle = srand() > 0.35
+          ? `rgba(255, 255, 246, ${sr(0.30, 0.70)})`
+          : `rgba(186, 122, 36, ${sr(0.10, 0.22)})`;
+        g.beginPath();
+        g.arc(cx + Math.cos(a) * r, cy + Math.sin(a) * r, sr(0.55, 1.35), 0, Math.PI * 2);
+        g.fill();
+      }
+      g.restore();
+    }
+
+    else if (def.type === 'brioche') {
+      // ブリオッシュ・コッペ (86x54): 琥珀色の艶やかな楕円形
+      g.save();
+      g.beginPath();
+      g.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+
+      const brg = g.createRadialGradient(cx - rx * 0.24, cy - ry * 0.32, 4, cx, cy + 2, rx * 1.05);
+      brg.addColorStop(0, '#f6ac4a');
+      brg.addColorStop(0.36, '#d67623');
+      brg.addColorStop(0.75, '#a0460f');
+      brg.addColorStop(1, '#6d2807');
+      g.fillStyle = brg;
+      g.fill();
+      g.clip();
+
+      const rimB = g.createLinearGradient(0, cy + ry * 0.4, 0, cy + ry);
+      rimB.addColorStop(0, 'rgba(235, 150, 68, 0)');
+      rimB.addColorStop(1, 'rgba(240, 162, 80, 0.30)');
+      g.fillStyle = rimB;
+      g.fillRect(cx - rx, cy, rx * 2, ry);
+
+      const seam = g.createLinearGradient(0, cy - 4, 0, cy + 4);
+      seam.addColorStop(0, 'rgba(245, 182, 92, 0)');
+      seam.addColorStop(0.5, 'rgba(252, 204, 118, 0.34)');
+      seam.addColorStop(1, 'rgba(245, 182, 92, 0)');
+      g.fillStyle = seam;
+      g.beginPath();
+      g.ellipse(cx, cy - 1, rx * 0.72, 4.5, 0, 0, Math.PI * 2);
+      g.fill();
+
+      const gloss = g.createLinearGradient(cx - rx * 0.55, cy - ry * 0.7, cx + rx * 0.35, cy - ry * 0.15);
+      gloss.addColorStop(0, 'rgba(255, 250, 232, 0.16)');
+      gloss.addColorStop(0.42, 'rgba(255, 253, 242, 0.65)');
+      gloss.addColorStop(1, 'rgba(255, 245, 215, 0.10)');
+      g.fillStyle = gloss;
+      g.beginPath();
+      g.ellipse(cx - rx * 0.1, cy - ry * 0.44, rx * 0.56, ry * 0.21, -0.1, 0, Math.PI * 2);
+      g.fill();
+
+      g.fillStyle = 'rgba(255, 253, 244, 0.50)';
+      g.beginPath();
+      g.ellipse(cx - rx * 0.36, cy - ry * 0.42, 7.5, 3.2, -0.25, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
+    }
+
+    else if (def.type === 'bagel') {
+      // ゴマベーグル (68x64): 中央に穴があるリング形で白黒のゴマ付き
+      const holeRx = 10.5;
+      const holeRy = 9.5;
+
+      g.save();
+      g.beginPath();
+      g.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      g.moveTo(cx + holeRx, cy);
+      g.ellipse(cx, cy, holeRx, holeRy, 0, 0, Math.PI * 2, true);
+      g.clip('evenodd');
+
+      const bgg = g.createRadialGradient(cx - rx * 0.18, cy - ry * 0.2, 6, cx, cy, rx * 1.04);
+      bgg.addColorStop(0, '#eaa34c');
+      bgg.addColorStop(0.32, '#e39c46');
+      bgg.addColorStop(0.75, '#be7027');
+      bgg.addColorStop(1, '#844411');
+      g.fillStyle = bgg;
+      g.fillRect(cx - rx - 2, cy - ry - 2, rx * 2 + 4, ry * 2 + 4);
+
+      const holeG = g.createRadialGradient(cx, cy, holeRx * 0.7, cx, cy, holeRx * 2.1);
+      holeG.addColorStop(0, 'rgba(72, 28, 5, 0.68)');
+      holeG.addColorStop(0.55, 'rgba(110, 48, 12, 0.26)');
+      holeG.addColorStop(1, 'rgba(110, 48, 12, 0)');
+      g.fillStyle = holeG;
+      g.beginPath();
+      g.arc(cx, cy, holeRx * 2.2, 0, Math.PI * 2);
+      g.fill();
+
+      g.strokeStyle = 'rgba(255, 248, 224, 0.45)';
+      g.lineWidth = 5.5;
+      g.lineCap = 'round';
+      g.beginPath();
+      g.ellipse(cx, cy, (rx + holeRx) * 0.51, (ry + holeRy) * 0.51, 0, -Math.PI * 0.88, -Math.PI * 0.22);
+      g.stroke();
+
+      for (let i = 0; i < 62; i++) {
+        const a = sr(0, Math.PI * 2);
+        const rFrac = sr(0.38, 0.89);
+        const sx = cx + Math.cos(a) * rx * rFrac;
+        const sy = cy + Math.sin(a) * ry * rFrac;
+        const srot = a + sr(-0.8, 0.8);
+        const isBlack = srand() < 0.42;
+
+        g.save();
+        g.translate(sx, sy);
+        g.rotate(srot);
+        g.fillStyle = 'rgba(55, 22, 4, 0.26)';
+        g.beginPath();
+        g.ellipse(0.4, 0.6, 2.2, 1.25, 0, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = isBlack ? '#241e1b' : '#fcf3e0';
+        g.beginPath();
+        g.ellipse(0, 0, 2.15, 1.2, 0, 0, Math.PI * 2);
+        g.fill();
+        g.restore();
+      }
+      g.restore();
+    }
+
+    return off.canvas;
+  }
+
+  // --- 24個のパンの初期化と重ならない自然な群れ配置 ---
+  const breads = [];
+  const basketSlots = [];
+
+  function initBasketSlots() {
+    basketSlots.length = 0;
+    for (let r = 0; r < BASKET.rows; r++) {
+      for (let c = 0; c < BASKET.cols; c++) {
+        basketSlots.push({
+          row: r,
+          col: c,
+          x: SLOT_START_X + c * SLOT_STEP_X,
+          y: SLOT_ROW_YS[r],
+          bread: null
+        });
+      }
+    }
+  }
+
+  function initBreads() {
+    breads.length = 0;
+    const pool = [];
+    BREAD_DEFS.forEach(def => {
+      for (let i = 0; i < 4; i++) pool.push(def);
+    });
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+
+    // 自然な群れを作るクラスター（初期トング位置の右手前を空けつつトレー中央に美味しそうに集める）
+    const clusters = [
+      { x: 475, y: 635 },
+      { x: 770, y: 645 },
+      { x: 615, y: 740 }
+    ];
+
+    pool.forEach((def, idx) => {
+      const cl = clusters[idx % clusters.length];
+      const seed = (idx + 1) * 0.137 + Math.random() * 0.05;
+      const rx = def.w * 0.5;
+      const ry = def.d * 0.5;
+      breads.push({
+        id: idx,
+        def,
+        type: def.type,
+        w: def.w,
+        d: def.d,
+        rx,
+        ry,
+        x: clamp(cl.x + rand(-165, 165), TRAY.x + rx + 18, TRAY.right - rx - 18),
+        y: clamp(cl.y + rand(-135, 125), 470 + ry, 890 - ry),
+        prevX: 0,
+        prevY: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        angle: rand(-0.14, 0.14),
+        vAngle: 0,
+        seed,
+        breathPhase: rand(0, Math.PI * 2),
+        sprite: createBreadSprite(def, seed),
+
+        // 系統B状態
+        timeSinceScare: 8.0 + rand(0, 3),
+        shadowAlert: false,
+        guaranteedY: null,
+        guaranteeTimer: 0,
+        chainCooldown: 0,
+        squashX: 1,
+        squashY: 1,
+
+        // 残り3個以下でのプルプル震え表示用オフセット
+        fewTrembleX: 0,
+        fewTrembleY: 0,
+        fewTrembleRot: 0,
+
+        // 音を受けた瞬間の一瞬の跳ね上がり＆逃走方向への傾き→着地管理
+        isHopping: false,
+        hopElapsed: 0,
+        hopDuration: 0.26,
+        hopMaxZ: 20,
+        escDirX: 0,
+        escDirY: -1,
+        hopTargetTilt: 0,
+        currentTilt: 0,
+        currentPitch: 0,
+        landSettle: 0,
+
+        // カゴへの落下・整列管理
+        state: 'tray', // 'tray' | 'falling' | 'basket'
+        slotIndex: -1,
+        fallT: 0,
+        fallDur: 0.46,
+        fallStartX: 0,
+        fallStartY: 0,
+        fallStartAngle: 0,
+        fallStartSX: 1,
+        fallStartSY: 1,
+        landBounce: 0
+      });
+    });
+
+    // 重なり解消＆初期画面でトング全体がパンと重ならず綺麗に見えるよう穏やかに調整（Y: 470〜890厳守）
+    for (let iter = 0; iter < 150; iter++) {
+      for (let i = 0; i < breads.length; i++) {
+        const b = breads[i];
+        b.x += (630 - b.x) * 0.011;
+        b.y += (672 - b.y) * 0.011;
+
+        // 開始画面のトング待機領域（右手前）から優しく距離を取る
+        const dxT = b.x - (TONG.initX + 55);
+        const dyT = b.y - (TONG.initY + 55);
+        const distT = Math.hypot(dxT, dyT);
+        if (distT < 135 && distT > 0.1) {
+          const push = (135 - distT) * 0.18;
+          b.x += (dxT / distT) * push;
+          b.y += (dyT / distT) * push;
+        }
+      }
+
+      for (let i = 0; i < breads.length; i++) {
+        for (let j = i + 1; j < breads.length; j++) {
+          const a = breads[i];
+          const b = breads[j];
+          const sumRx = a.rx + b.rx + 11;
+          const sumRy = a.ry + b.ry + 11;
+          let dx = b.x - a.x;
+          let dy = b.y - a.y;
+          if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) {
+            dx = (i % 2 === 0 ? 1 : -1) * 2;
+            dy = 1;
+          }
+          const nx = dx / sumRx;
+          const ny = dy / sumRy;
+          const dNorm = Math.hypot(nx, ny);
+          if (dNorm < 1.0) {
+            const pen = (1.0 - dNorm) * 0.54;
+            const ux = nx / dNorm;
+            const uy = ny / dNorm;
+            a.x -= ux * sumRx * pen;
+            a.y -= uy * sumRy * pen;
+            b.x += ux * sumRx * pen;
+            b.y += uy * sumRy * pen;
+          }
+        }
+      }
+
+      for (let i = 0; i < breads.length; i++) {
+        const b = breads[i];
+        b.x = clamp(b.x, TRAY.x + b.rx + 14, TRAY.right - b.rx - 14);
+        b.y = clamp(b.y, 470 + b.ry, 890 - b.ry);
+        b.prevX = b.x;
+        b.prevY = b.y;
+      }
+    }
+  }
+
+  initBasketSlots();
+  initBreads();
+
+  // --- パーティクルシステム（可動粒子・湯気・小麦粉粒・白と黄色の音波リング・放射状衝撃線・祝祭紙吹雪） ---
+  const activeCrumbs = [];
+  const traySteams = [];
+  const basketSteams = [];
+  const soundRings = [];     // 白と黄色の同心円音波リング
+  const impactSparks = [];   // 放射状の短い衝撃線
+  const flourMotes = [];
+  const confettiPieces = []; // 最後の1個がカゴに入った瞬間に舞う紙吹雪
+
+  for (let i = 0; i < FLOUR_MOTES_COUNT; i++) {
+    flourMotes.push({
+      x: rand(80, LW - 80),
+      y: rand(60, LH - 60),
+      vx: rand(6, 18),
+      vy: rand(-7, 9),
+      r: rand(1.1, 2.5),
+      phase: rand(0, Math.PI * 2),
+      speed: rand(1.2, 2.8)
+    });
+  }
+
+  // 最後の1個がカゴに着地した瞬間の紙吹雪生成
+  const CONFETTI_COLORS = [
+    '#ef4444', '#ffd43b', '#ff922b', '#4dabf7',
+    '#51cf66', '#f783ac', '#fff9db', '#fab005'
+  ];
+
+  function spawnConfetti() {
+    confettiPieces.length = 0;
+
+    // 1. 満杯になったカゴ周辺から華やかに吹き上がる紙吹雪（96枚）
+    for (let i = 0; i < 96; i++) {
+      const col = CONFETTI_COLORS[i % CONFETTI_COLORS.length];
+      const angle = rand(-Math.PI * 0.88, -Math.PI * 0.12);
+      const spd = rand(240, 560);
+      confettiPieces.push({
+        x: rand(BASKET.x + 30, BASKET.right - 30),
+        y: rand(BASKET.y + 35, BASKET.bottom - 15),
+        vx: Math.cos(angle) * spd * 0.85,
+        vy: Math.sin(angle) * spd,
+        terminalVy: rand(88, 165),
+        w: rand(11, 18),
+        h: rand(6.5, 11),
+        color: col,
+        rot: rand(0, Math.PI * 2),
+        vRot: rand(-5.5, 5.5),
+        flipPhase: rand(0, Math.PI * 2),
+        flipSpeed: rand(5.5, 11.5),
+        swayFreq: rand(2.2, 4.4),
+        swayAmp: rand(28, 62),
+        swayPhase: rand(0, Math.PI * 2),
+        shape: i % 5 === 0 ? 'round' : 'ribbon',
+        delay: rand(0, 0.12),
+        age: 0,
+        life: rand(5.2, 7.2)
+      });
+    }
+
+    // 2. 画面上方から舞台全体へひらひら降り注ぐ紙吹雪（72枚）
+    for (let i = 0; i < 72; i++) {
+      const col = CONFETTI_COLORS[(i + 3) % CONFETTI_COLORS.length];
+      confettiPieces.push({
+        x: rand(50, LW - 50),
+        y: rand(-160, -12),
+        vx: rand(-65, 65),
+        vy: rand(75, 165),
+        terminalVy: rand(90, 160),
+        w: rand(11, 17),
+        h: rand(6.5, 10.5),
+        color: col,
+        rot: rand(0, Math.PI * 2),
+        vRot: rand(-4.8, 4.8),
+        flipPhase: rand(0, Math.PI * 2),
+        flipSpeed: rand(5.0, 10.5),
+        swayFreq: rand(2.0, 4.2),
+        swayAmp: rand(32, 68),
+        swayPhase: rand(0, Math.PI * 2),
+        shape: i % 4 === 0 ? 'round' : 'ribbon',
+        delay: rand(0.05, 0.65),
+        age: 0,
+        life: rand(5.5, 7.6)
+      });
+    }
+  }
+
+  function addSlipAt(worldX, worldY, amount) {
+    const lx = worldX - TRAY.x;
+    const ly = worldY - TRAY.y;
+    if (lx < 0 || lx >= TRAY.w || ly < 0 || ly >= TRAY.h) return;
+    const cx = clamp(Math.floor(lx / CELL_W), 0, GRID_COLS - 1);
+    const cy = clamp(Math.floor(ly / CELL_H), 0, GRID_ROWS - 1);
+    const idx = cy * GRID_COLS + cx;
+    slipGrid[idx] = Math.min(1.0, slipGrid[idx] + amount);
+  }
+
+  function getSlipAt(worldX, worldY) {
+    const lx = worldX - TRAY.x;
+    const ly = worldY - TRAY.y;
+    if (lx < 0 || lx >= TRAY.w || ly < 0 || ly >= TRAY.h) return 0;
+    const cx = clamp(Math.floor(lx / CELL_W), 0, GRID_COLS - 1);
+    const cy = clamp(Math.floor(ly / CELL_H), 0, GRID_ROWS - 1);
+    return slipGrid[cy * GRID_COLS + cx];
+  }
+
+  function bakeSingleCrumb(p) {
+    const lx = p.x - TRAY.x;
+    const ly = p.y - TRAY.y;
+    if (lx < -4 || lx > TRAY.w + 4 || ly < 0 || ly > TRAY.h + 4) return;
+
+    const g = bakedCrumbLayer.ctx;
+    g.save();
+    g.translate(lx, ly);
+    g.rotate(p.rot);
+    g.globalAlpha = p.alpha;
+
+    if (p.kind === 'flour') {
+      const fg = g.createRadialGradient(0, 0, 0, 0, 0, p.size);
+      fg.addColorStop(0, 'rgba(255, 253, 248, 0.90)');
+      fg.addColorStop(1, 'rgba(255, 253, 248, 0)');
+      g.fillStyle = fg;
+      g.beginPath();
+      g.arc(0, 0, p.size, 0, Math.PI * 2);
+      g.fill();
+    } else if (p.kind === 'sesameW' || p.kind === 'sesameB') {
+      g.fillStyle = 'rgba(65, 34, 10, 0.20)';
+      g.beginPath();
+      g.ellipse(0.4, 0.5, p.size * 1.15, p.size * 0.68, 0, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = p.color;
+      g.beginPath();
+      g.ellipse(0, 0, p.size * 1.1, p.size * 0.64, 0, 0, Math.PI * 2);
+      g.fill();
+    } else {
+      g.fillStyle = 'rgba(65, 34, 10, 0.20)';
+      g.beginPath();
+      g.ellipse(0.5, 0.6, p.size, p.size * 0.72, 0, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = p.color;
+      g.beginPath();
+      g.moveTo(-p.size, -p.size * 0.4);
+      g.lineTo(p.size * 0.3, -p.size * 0.85);
+      g.lineTo(p.size, p.size * 0.25);
+      g.lineTo(-p.size * 0.2, p.size * 0.8);
+      g.closePath();
+      g.fill();
+    }
+    g.restore();
+
+    addSlipAt(p.x, p.y, 0.022);
+  }
+
+  function spawnBreadCrumbs(bread, dirX = 0, dirY = 0, countBoost = 0) {
+    const count = Math.min(14, Math.max(6, Math.floor(rand(6, 15)) + countBoost));
+    for (let i = 0; i < count; i++) {
+      if (activeCrumbs.length >= MAX_ACTIVE_CRUMBS) {
+        bakeSingleCrumb(activeCrumbs.shift());
+      }
+
+      const ang = rand(0, Math.PI * 2);
+      const rFrac = rand(0.45, 0.98);
+      const sx = bread.x + Math.cos(ang) * bread.rx * rFrac;
+      const sy = bread.y + Math.sin(ang) * bread.ry * rFrac;
+
+      let kind = 'crumb';
+      let color = '#d88c38';
+      let size = rand(1.4, 2.9);
+      let alpha = rand(0.78, 0.96);
+
+      if (bread.type === 'boule') {
+        if (Math.random() < 0.68) {
+          kind = 'flour';
+          color = '#fffdf8';
+          size = rand(2.3, 4.9);
+          alpha = rand(0.44, 0.74);
+        } else {
+          color = Math.random() < 0.5 ? '#c67325' : '#e6a44e';
+        }
+      } else if (bread.type === 'baguette') {
+        if (Math.random() < 0.45) {
+          kind = 'flour';
+          color = '#fffdf8';
+          size = rand(2.0, 4.3);
+          alpha = rand(0.40, 0.68);
+        } else {
+          color = Math.random() < 0.5 ? '#d48430' : '#f0be74';
+        }
+      } else if (bread.type === 'croissant') {
+        color = Math.random() < 0.5 ? '#d67e27' : '#f2b75e';
+        size = rand(1.5, 3.2);
+      } else if (bread.type === 'melon') {
+        color = Math.random() < 0.65 ? '#f5d578' : '#fff9e2';
+        size = rand(1.3, 2.6);
+      } else if (bread.type === 'brioche') {
+        color = Math.random() < 0.5 ? '#b85414' : '#e8963e';
+        size = rand(1.4, 2.7);
+      } else if (bread.type === 'bagel') {
+        const r = Math.random();
+        if (r < 0.45) {
+          kind = 'sesameW';
+          color = '#fcf3e0';
+          size = 1.9;
+        } else if (r < 0.82) {
+          kind = 'sesameB';
+          color = '#241e1b';
+          size = 1.9;
+        } else {
+          color = '#cc7a2b';
+        }
+      }
+
+      const spd = rand(35, 135);
+      activeCrumbs.push({
+        x: clamp(sx, TRAY.x + 3, TRAY.right - 3),
+        y: clamp(sy, TRAY.y + 1, TRAY.bottom - 3),
+        z: rand(2, 11) + bread.z * 0.5,
+        vx: Math.cos(ang) * spd + dirX * rand(0.15, 0.42),
+        vy: Math.sin(ang) * spd + dirY * rand(0.15, 0.42),
+        vz: rand(35, 115),
+        size,
+        rot: rand(0, Math.PI * 2),
+        vRot: rand(-8, 8),
+        kind,
+        color,
+        alpha,
+        settledTime: 0
+      });
+    }
+  }
+
+  function stampButterSheen(bread, fromX, fromY, toX, toY) {
+    const dist = Math.hypot(toX - fromX, toY - fromY);
+    if (dist < 0.6) return;
+
+    const g = sheenLayer.ctx;
+    const strokeW = clamp(bread.def.sheenW, 24, 48);
+    const lx0 = fromX - TRAY.x;
+    const ly0 = fromY - TRAY.y;
+    const lx1 = toX - TRAY.x;
+    const ly1 = toY - TRAY.y;
+
+    const steps = Math.max(1, Math.ceil(dist / 6));
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const px = lerp(lx0, lx1, t);
+      const py = lerp(ly0, ly1, t);
+      if (py < -strokeW || py > TRAY.h + strokeW) continue;
+
+      const r = strokeW * 0.5;
+      const sg = g.createRadialGradient(px, py, r * 0.1, px, py, r);
+      sg.addColorStop(0, `rgba(255, 246, 208, ${bread.def.sheenAlpha})`);
+      sg.addColorStop(0.55, `rgba(255, 232, 170, ${bread.def.sheenAlpha * 0.58})`);
+      sg.addColorStop(1, 'rgba(255, 232, 170, 0)');
+      g.fillStyle = sg;
+      g.beginPath();
+      g.arc(px, py, r, 0, Math.PI * 2);
+      g.fill();
+
+      addSlipAt(px + TRAY.x, py + TRAY.y, 0.016);
+    }
+  }
+
+  // --- トングの状態と操作管理（開始画面では全体が見える位置で軽く揺れてタップを誘う） ---
+  const tongState = {
+    x: TONG.initX,
+    y: TONG.initY,
+    targetX: TONG.initX,
+    targetY: TONG.initY,
+    gap: TONG.openGap,
+    idleAngle: 0,
+    hasInteracted: false,
+    snapTimer: -1,
+    isPointerDown: false,
+    isDragging: false,
+    pointerId: null,
+    downX: 0,
+    downY: 0,
+    retireProgress: 0
+  };
+
+  let elapsedSec = 0;
+  let basketFallingOrLanded = 0;
+  let basketLandedCount = 0;
+  let sinkSmoothed = 0;
+  let isFinished = false;
+  let celebrationTriggered = false;
+
+  function toLogicalPos(clientX, clientY) {
+    viewRect = canvas.getBoundingClientRect();
+    const x = ((clientX - viewRect.left) / Math.max(1, viewRect.width)) * LW;
+    const y = ((clientY - viewRect.top) / Math.max(1, viewRect.height)) * LH;
+    return {
+      x: clamp(x, 20, LW - 20),
+      y: clamp(y, 20, LH - 20)
+    };
+  }
+
+  // パンに一瞬の跳ね上がりと逃げる方向への傾きをセットするヘルパー
+  function triggerHopAndTilt(bread, vx, vy, hopHeight, hopDur) {
+    const spd = Math.max(1, Math.hypot(vx, vy));
+    const ux = vx / spd;
+    const uy = vy / spd;
+    bread.isHopping = true;
+    bread.hopElapsed = 0;
+    bread.hopDuration = hopDur;
+    bread.hopMaxZ = hopHeight;
+    bread.escDirX = ux;
+    bread.escDirY = uy;
+    const sideSign = ux >= 0 ? 1 : -1;
+    bread.hopTargetTilt = sideSign * lerp(0.16, 0.34, Math.abs(ux));
+    bread.landSettle = 0;
+  }
+
+  // パンを驚かせて逃走させるコア処理（トング音、および同じ方向へ逃げる玉突き連鎖に対応）
+  function scareBread(bread, srcX, srcY, isChain = false, chainDirX = 0, chainDirY = -1, chainRefSpeed = 280) {
+    if (bread.state !== 'tray') return;
+
+    const wasAlert = bread.shadowAlert || (bread.timeSinceScare >= 1.2 && bread.timeSinceScare < 4.0);
+    const wasRelaxed = !bread.shadowAlert && bread.timeSinceScare >= 4.0;
+    const speedMultiplier = wasAlert ? 1.25 : 1.0;
+
+    let vx = 0;
+    let vy = 0;
+
+    if (!isChain) {
+      let dx = bread.x - srcX;
+      if (Math.abs(dx) < 2.0) {
+        dx = ((bread.id % 2 === 0 ? 1 : -1) + (bread.seed - 0.5) * 0.4) * 7.0;
+      }
+      const dy = bread.y - srcY;
+      const dist = Math.hypot(dx, dy);
+      const proximity = clamp(1.0 - dist / 380, 0.46, 1.0);
+      const baseSpeed = lerp(240, 440, proximity) * speedMultiplier;
+
+      const xRatio = clamp(dx / Math.max(48, dist), -0.88, 0.88);
+      vx = xRatio * baseSpeed * 0.95;
+      if (Math.abs(vx) < 38) {
+        vx = Math.sign(dx) * rand(38, 68) * speedMultiplier;
+      }
+
+      if (dy < -12) {
+        const forwardRatio = Math.sqrt(Math.max(0.28, 1 - xRatio * xRatio * 0.72));
+        vy = -baseSpeed * forwardRatio * 1.06;
+      } else {
+        const minSpeedForQuarter = Math.max(155, bread.d * 2.45);
+        vy = -Math.max(minSpeedForQuarter, baseSpeed * 0.52);
+      }
+    } else {
+      // 玉突き連鎖：ぶつかられたパンも小さく跳ねて、ぶつけてきたパンと同じ方向へ逃げる
+      let dirX = chainDirX;
+      let dirY = Math.min(chainDirY, -0.26); // 手前へ後退せず奥方向成分を保つ
+      const dLen = Math.hypot(dirX, dirY) || 1;
+      dirX /= dLen;
+      dirY /= dLen;
+
+      const minChainVy = Math.max(150, bread.d * 2.4);
+      let spd = clamp(chainRefSpeed * 0.94, 235, 395) * speedMultiplier;
+      if (Math.abs(dirY) * spd < minChainVy) {
+        spd = Math.min(435, minChainVy / Math.max(0.32, Math.abs(dirY)));
+      }
+      vx = dirX * spd;
+      vy = Math.min(dirY * spd, -minChainVy);
+    }
+
+    vy = Math.min(vy, -130);
+
+    // 自分の奥行きの 1/4 以上、必ずカゴへ向かって前進する保証
+    const minQuarterAdvance = bread.d * 0.30;
+    const targetY = bread.y - minQuarterAdvance;
+    bread.guaranteedY = bread.guaranteedY === null ? targetY : Math.min(bread.guaranteedY, targetY);
+    bread.guaranteeTimer = 1.65;
+
+    bread.timeSinceScare = 0;
+    bread.shadowAlert = false;
+    bread.vx = vx;
+    bread.vy = vy;
+
+    // 音を受けたパン・玉突きされたパンは一瞬小さく跳ね上がり、逃げる方向へ傾いてから着地する
+    const hopH = isChain ? 17 : (wasRelaxed ? 24 : 19);
+    const hopD = isChain ? 0.23 : (wasRelaxed ? 0.30 : 0.26);
+    triggerHopAndTilt(bread, vx, vy, hopH, hopD);
+
+    bread.squashX = 0.92;
+    bread.squashY = 1.09;
+    bread.vAngle = clamp(vx * 0.0032, -1.1, 1.1);
+
+    Sound.playBreadSlide(clamp(Math.hypot(vx, vy) / 360, 0.35, 1.0));
+    spawnBreadCrumbs(bread, vx * 0.35, vy * 0.35, wasAlert ? 2 : 0);
+  }
+
+  // トング先端から白と黄色の同心円音波リング＋放射状の短い衝撃線を発生させる
+  function spawnSoundWavesAndSparks(tx, ty) {
+    // 1拍目（0ms）：黄色の外輪＋白の内輪の同心円リング
+    soundRings.push({
+      x: tx, y: ty, age: 0, dur: 0.44, delay: 0,
+      startR: 16, maxR: TONG.soundRadius,
+      color: '#ffe033', widthStart: 4.4, widthEnd: 1.3
+    });
+    soundRings.push({
+      x: tx, y: ty, age: 0, dur: 0.41, delay: 0,
+      startR: 7, maxR: TONG.soundRadius * 0.80,
+      color: '#ffffff', widthStart: 3.8, widthEnd: 1.1
+    });
+
+    // 2拍目（75ms）：「カチカチッ」2連音に同期した黄色＋白の同心円リング
+    soundRings.push({
+      x: tx, y: ty, age: 0, dur: 0.40, delay: 0.075,
+      startR: 14, maxR: TONG.soundRadius * 0.92,
+      color: '#ffe548', widthStart: 3.8, widthEnd: 1.1
+    });
+    soundRings.push({
+      x: tx, y: ty, age: 0, dur: 0.37, delay: 0.075,
+      startR: 6, maxR: TONG.soundRadius * 0.66,
+      color: '#ffffff', widthStart: 3.2, widthEnd: 1.0
+    });
+
+    // 放射状の短い衝撃線（1拍目：12本、白と黄色を交互配置）
+    const count1 = 12;
+    const baseRot = rand(0, Math.PI * 2);
+    for (let i = 0; i < count1; i++) {
+      const ang = baseRot + (i / count1) * Math.PI * 2 + rand(-0.05, 0.05);
+      impactSparks.push({
+        x: tx,
+        y: ty,
+        angle: ang,
+        age: 0,
+        dur: 0.23,
+        delay: 0,
+        rStart: 18,
+        rEnd: rand(64, 84),
+        len: rand(18, 26),
+        width: 3.4,
+        color: i % 2 === 0 ? '#ffffff' : '#ffe033'
+      });
+    }
+
+    // 放射状の短い衝撃線（2拍目：75ms後、角度を半ピッチずらして10本）
+    const count2 = 10;
+    for (let i = 0; i < count2; i++) {
+      const ang = baseRot + 0.26 + (i / count2) * Math.PI * 2 + rand(-0.05, 0.05);
+      impactSparks.push({
+        x: tx,
+        y: ty,
+        angle: ang,
+        age: 0,
+        dur: 0.20,
+        delay: 0.075,
+        rStart: 16,
+        rEnd: rand(54, 72),
+        len: rand(15, 22),
+        width: 3.0,
+        color: i % 2 === 0 ? '#ffe548' : '#ffffff'
+      });
+    }
+  }
+
+  // トングの「カチカチッ」発動
+  function triggerTongSnap(tx, ty) {
+    if (isFinished) return;
+
+    tongState.hasInteracted = true;
+    tongState.idleAngle = 0;
+    tongState.x = tx;
+    tongState.y = ty;
+    tongState.targetX = tx;
+    tongState.targetY = ty;
+    tongState.snapTimer = 0;
+
+    Sound.playTongClack();
+    spawnSoundWavesAndSparks(tx, ty);
+
+    // 可動粒子へのトング風圧
+    for (let i = 0; i < activeCrumbs.length; i++) {
+      const p = activeCrumbs[i];
+      const dx = p.x - tx;
+      const dy = p.y - ty;
+      const dist = Math.hypot(dx, dy);
+      if (dist < TONG.soundRadius * 1.08 && dist > 0.5) {
+        const force = (1 - dist / (TONG.soundRadius * 1.08)) * 185;
+        p.vx += (dx / dist) * force;
+        p.vy += (dy / dist) * force;
+        p.vz = Math.max(p.vz, force * 0.25);
+        p.settledTime = 0;
+      }
+    }
+
+    // 反応対象のパンを決定（半径260px以内、0個ならトレー上の最寄り1個が必ず反応）
+    const trayBreads = breads.filter(b => b.state === 'tray');
+    if (trayBreads.length === 0) return;
+
+    const inRange = [];
+    let nearestBread = null;
+    let nearestDist = Infinity;
+
+    for (let i = 0; i < trayBreads.length; i++) {
+      const b = trayBreads[i];
+      const d = Math.hypot(b.x - tx, b.y - ty);
+      if (d <= TONG.soundRadius) {
+        inRange.push(b);
+      }
+      if (d < nearestDist) {
+        nearestDist = d;
+        nearestBread = b;
+      }
+    }
+
+    if (inRange.length > 0) {
+      for (let i = 0; i < inRange.length; i++) {
+        scareBread(inRange[i], tx, ty, false);
+      }
+    } else if (nearestBread) {
+      scareBread(nearestBread, tx, ty, false);
+    }
+  }
+
+  // --- ポインターイベント制御 ---
+  canvas.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    Sound.init();
+    if (isFinished || tongState.isPointerDown) return;
+
+    const pos = toLogicalPos(e.clientX, e.clientY);
+    tongState.hasInteracted = true;
+    tongState.idleAngle = 0;
+    tongState.isPointerDown = true;
+    tongState.isDragging = false;
+    tongState.pointerId = e.pointerId;
+    tongState.downX = pos.x;
+    tongState.downY = pos.y;
+    tongState.targetX = pos.x;
+    tongState.targetY = pos.y;
+    tongState.x = lerp(tongState.x, pos.x, 0.72);
+    tongState.y = lerp(tongState.y, pos.y, 0.72);
+
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+  }, { passive: false });
+
+  canvas.addEventListener('pointermove', e => {
+    e.preventDefault();
+    if (isFinished || !tongState.isPointerDown || e.pointerId !== tongState.pointerId) return;
+
+    const pos = toLogicalPos(e.clientX, e.clientY);
+    const moved = Math.hypot(pos.x - tongState.downX, pos.y - tongState.downY);
+    if (!tongState.isDragging && moved >= TONG.dragThreshold) {
+      tongState.isDragging = true;
+    }
+    if (tongState.isDragging) {
+      tongState.targetX = pos.x;
+      tongState.targetY = pos.y;
+    }
+  }, { passive: false });
+
+  function finishPointer(e, shouldSnap) {
+    if (!tongState.isPointerDown || e.pointerId !== tongState.pointerId) return;
+    e.preventDefault();
+
+    const pos = toLogicalPos(e.clientX, e.clientY);
+    const snapX = tongState.isDragging ? pos.x : tongState.downX;
+    const snapY = tongState.isDragging ? pos.y : tongState.downY;
+
+    tongState.isPointerDown = false;
+    tongState.isDragging = false;
+    tongState.pointerId = null;
+
+    for (let i = 0; i < breads.length; i++) {
+      if (breads[i].shadowAlert) {
+        breads[i].shadowAlert = false;
+        breads[i].timeSinceScare = Math.max(1.22, Math.min(breads[i].timeSinceScare, 1.35));
+      }
+    }
+
+    if (shouldSnap && !isFinished) {
+      triggerTongSnap(snapX, snapY);
+    }
+  }
+
+  canvas.addEventListener('pointerup', e => finishPointer(e, true), { passive: false });
+  canvas.addEventListener('pointercancel', e => finishPointer(e, false), { passive: false });
+
+  // --- カゴへの落下開始（等倍スロット 8個×3段 へ整列） ---
+  function startBreadFallingToBasket(bread) {
+    if (bread.state !== 'tray') return;
+    const slotIdx = basketFallingOrLanded;
+    if (slotIdx >= basketSlots.length) return;
+
+    basketFallingOrLanded++;
+    bread.state = 'falling';
+    bread.slotIndex = slotIdx;
+    basketSlots[slotIdx].bread = bread;
+
+    bread.fallT = 0;
+    const slot = basketSlots[slotIdx];
+    const dist = Math.hypot(slot.x - bread.x, slot.y - bread.y);
+    bread.fallDur = clamp(0.36 + dist * 0.00038, 0.38, 0.56);
+    bread.fallStartX = bread.x;
+    bread.fallStartY = bread.y;
+    bread.fallStartAngle = bread.angle + bread.currentTilt;
+    bread.fallStartSX = bread.squashX;
+    bread.fallStartSY = bread.squashY;
+    bread.vx = 0;
+    bread.vy = 0;
+    bread.isHopping = false;
+    bread.currentTilt = 0;
+    bread.currentPitch = 0;
+    bread.fewTrembleX = 0;
+    bread.fewTrembleY = 0;
+    bread.fewTrembleRot = 0;
+    bread.shadowAlert = false;
+  }
+
+  // --- シミュレーション更新 ---
+  function updateSimulation(dt) {
+    elapsedSec += dt;
+
+    if (!isFinished && basketLandedCount >= 24) {
+      isFinished = true;
+      tongState.isPointerDown = false;
+      tongState.isDragging = false;
+    }
+
+    // トング位置・開始画面での誘い揺れ・180ms開閉アニメーション更新
+    if (isFinished) {
+      tongState.retireProgress = Math.min(1, tongState.retireProgress + dt * 0.75);
+      const ease = smoothstep(0, 1, tongState.retireProgress);
+      tongState.x = lerp(tongState.x, LW + 160, ease * 0.14);
+      tongState.y = lerp(tongState.y, LH + 130, ease * 0.14);
+      tongState.gap = lerp(tongState.gap, TONG.openGap * 0.75, dt * 6);
+    } else if (!tongState.hasInteracted) {
+      // 開始画面：トング全体が見える位置で軽く揺らして最初のタップを誘う
+      tongState.x = TONG.initX + Math.sin(elapsedSec * 2.4) * 10;
+      tongState.y = TONG.initY + Math.sin(elapsedSec * 4.8) * 4.5;
+      tongState.idleAngle = Math.sin(elapsedSec * 2.4) * 0.088;
+
+      const cycle = (elapsedSec * 0.62) % 1;
+      let twitch = 0;
+      if (cycle < 0.14) {
+        twitch = Math.sin((cycle / 0.14) * Math.PI);
+      } else if (cycle >= 0.19 && cycle < 0.33) {
+        twitch = Math.sin(((cycle - 0.19) / 0.14) * Math.PI);
+      }
+      tongState.gap = TONG.openGap - twitch * 18;
+    } else {
+      const followRate = tongState.isPointerDown ? 26 : 14;
+      tongState.x = lerp(tongState.x, tongState.targetX, Math.min(1, dt * followRate));
+      tongState.y = lerp(tongState.y, tongState.targetY, Math.min(1, dt * followRate));
+      tongState.idleAngle = lerp(tongState.idleAngle, 0, Math.min(1, dt * 12));
+
+      if (tongState.snapTimer >= 0) {
+        tongState.snapTimer += dt;
+        const p = tongState.snapTimer / TONG.snapDuration;
+        if (p >= 1) {
+          tongState.snapTimer = -1;
+          tongState.gap = TONG.openGap;
+        } else if (p < 0.24) {
+          tongState.gap = lerp(TONG.openGap, TONG.closedGap, p / 0.24);
+        } else if (p < 0.45) {
+          tongState.gap = lerp(TONG.closedGap, 50, (p - 0.24) / 0.21);
+        } else if (p < 0.66) {
+          tongState.gap = lerp(50, TONG.closedGap, (p - 0.45) / 0.21);
+        } else {
+          tongState.gap = lerp(TONG.closedGap, TONG.openGap, (p - 0.66) / 0.34);
+        }
+      } else {
+        tongState.gap = lerp(tongState.gap, TONG.openGap, Math.min(1, dt * 18));
+      }
+    }
+
+    // ドラッグ中のトングの影（半径150px）による警戒判定
+    const shadowTipX = tongState.x + 14;
+    const shadowTipY = tongState.y + 24;
+    for (let i = 0; i < breads.length; i++) {
+      const b = breads[i];
+      if (b.state !== 'tray') continue;
+
+      if (tongState.isDragging) {
+        const dShadow = Math.hypot(b.x - shadowTipX, b.y - shadowTipY);
+        const dTip = Math.hypot(b.x - tongState.x, b.y - tongState.y);
+        if (Math.min(dShadow, dTip) <= TONG.shadowAlertRadius) {
+          b.shadowAlert = true;
+          if (Math.hypot(b.vx, b.vy) < 40) {
+            b.vx = 0;
+            b.vy = 0;
+          }
+          if (b.timeSinceScare > 1.35) {
+            b.timeSinceScare = 1.35;
+          }
+        } else if (b.shadowAlert) {
+          b.shadowAlert = false;
+          b.timeSinceScare = 1.30;
+        }
+      } else {
+        b.shadowAlert = false;
+      }
+    }
+
+    // パン物理シミュレーション（2サブステップ）
+    const SUB = 2;
+    const sdt = dt / SUB;
+
+    for (let step = 0; step < SUB; step++) {
+      for (let i = 0; i < breads.length; i++) {
+        const b = breads[i];
+
+        if (b.state === 'falling') {
+          if (step === 0) {
+            b.fallT += dt / b.fallDur;
+            if (b.fallT >= 1) {
+              // カゴに着地：歪まない完全等倍（1:1）・水平角度0でスロットに整列
+              b.fallT = 1;
+              b.state = 'basket';
+              const slot = basketSlots[b.slotIndex];
+              b.x = slot.x;
+              b.y = slot.y;
+              b.z = 0;
+              b.angle = 0;
+              b.squashX = 1.0;
+              b.squashY = 1.0;
+              b.currentTilt = 0;
+              b.currentPitch = 0;
+              b.landBounce = 1.0;
+              basketLandedCount++;
+              Sound.playBasketLand();
+
+              // 最後の1個（24個目）がカゴに入った瞬間に紙吹雪が舞い、短いファンファーレが鳴る
+              if (basketLandedCount >= 24 && !celebrationTriggered) {
+                celebrationTriggered = true;
+                spawnConfetti();
+                Sound.playFanfare();
+              }
+            } else {
+              const t = b.fallT;
+              const ease = smoothstep(0, 1, t);
+              const slot = basketSlots[b.slotIndex];
+              const curSink = sinkSmoothed * 10;
+              b.x = lerp(b.fallStartX, slot.x, ease);
+              b.y = lerp(b.fallStartY, slot.y + curSink, t);
+              // 奥の段差45pxを越えてカゴへ落ちる放物線
+              b.z = Math.sin(t * Math.PI) * 44 + (1 - t) * 20;
+              b.angle = lerp(b.fallStartAngle, 0, ease);
+              b.squashX = lerp(b.fallStartSX, 1.0, ease);
+              b.squashY = lerp(b.fallStartSY, 1.0, ease);
+            }
+          }
+          continue;
+        }
+
+        if (b.state === 'basket') {
+          if (step === 0) {
+            // 歪みゼロの等倍維持（微小な上下着地バウンスのみ）
+            b.squashX = 1.0;
+            b.squashY = 1.0;
+            b.angle = 0;
+            if (b.landBounce > 0) {
+              b.landBounce = Math.max(0, b.landBounce - dt * 4.2);
+            }
+          }
+          continue;
+        }
+
+        // --- state === 'tray' ---
+        if (step === 0) {
+          b.timeSinceScare += dt;
+          if (b.chainCooldown > 0) b.chainCooldown = Math.max(0, b.chainCooldown - dt);
+
+          // 一瞬小さく跳ね上がり、逃げる方向へ傾いてから着地するアニメーション制御
+          if (b.isHopping) {
+            b.hopElapsed += dt;
+            const p = b.hopElapsed / b.hopDuration;
+            if (p >= 1) {
+              b.isHopping = false;
+              b.z = 0;
+              b.currentTilt = 0;
+              b.currentPitch = 0;
+              b.landSettle = 1.0;
+            } else {
+              b.z = Math.sin(p * Math.PI) * b.hopMaxZ;
+              const tiltEnv = Math.sin(Math.pow(p, 0.80) * Math.PI);
+              b.currentTilt = b.hopTargetTilt * tiltEnv;
+              b.currentPitch = tiltEnv;
+            }
+          } else {
+            b.z = 0;
+            b.currentTilt = lerp(b.currentTilt, 0, Math.min(1, dt * 16));
+            b.currentPitch = lerp(b.currentPitch, 0, Math.min(1, dt * 16));
+            if (b.landSettle > 0) {
+              b.landSettle = Math.max(0, b.landSettle - dt * 7.5);
+            }
+          }
+        }
+
+        b.prevX = b.x;
+        b.prevY = b.y;
+
+        // スリップ還元：蓄積密度グリッド (32x20) に応じて動摩擦減衰を最大 25% 軽減
+        const cellSlip = getSlipAt(b.x, b.y);
+        const frictionMul = 1.0 - 0.25 * cellSlip;
+        const dampingRate = 3.05 * frictionMul;
+        const damp = Math.exp(-dampingRate * sdt);
+
+        b.vx *= damp;
+        b.vy *= damp;
+
+        if (b.timeSinceScare < 1.35 && b.vy > 0) {
+          b.vy = 0;
+        }
+
+        // 最低前進移動量（自身の奥行きの 1/4 以上カゴへ前進）の保証
+        if (b.guaranteedY !== null) {
+          b.guaranteeTimer -= sdt;
+          if (b.y <= b.guaranteedY || b.guaranteeTimer <= 0) {
+            b.guaranteedY = null;
+          } else if (b.vy > -95) {
+            b.vy = -105;
+          }
+        }
+
+        if (b.guaranteedY === null && Math.hypot(b.vx, b.vy) < 6) {
+          b.vx = 0;
+          b.vy = 0;
+        }
+
+        // 跳ね上がり初動のわずかな溜めから滑らかに加速滑走
+        const hopMoveScale = (b.isHopping && b.hopElapsed < 0.045) ? 0.55 : 1.0;
+        b.x += b.vx * hopMoveScale * sdt;
+        b.y += b.vy * hopMoveScale * sdt;
+
+        b.angle += b.vAngle * sdt;
+        b.vAngle *= Math.exp(-7 * sdt);
+        b.angle = lerp(b.angle, clamp(b.angle, -0.20, 0.20), 8 * sdt);
+
+        // バターの艶筋（着地滑走中に描き重ね）
+        const spd = Math.hypot(b.vx, b.vy);
+        if (spd > 22 && b.z < 6) {
+          stampButterSheen(b, b.prevX, b.prevY, b.x, b.y);
+        }
+
+        // 滑走パンによる粉・パンくず吹き溜まり押し出し
+        if (step === 0 && spd > 18) {
+          for (let k = 0; k < activeCrumbs.length; k++) {
+            const p = activeCrumbs[k];
+            const dx = p.x - b.x;
+            const dy = p.y - b.y;
+            const nDist = Math.hypot(dx / (b.rx + 7), dy / (b.ry + 7));
+            if (nDist < 1.0 && nDist > 0.01) {
+              const push = (1.05 - nDist);
+              p.x += dx * push * 0.45;
+              p.y += dy * push * 0.45;
+              p.vx += b.vx * 0.35 + (dx / Math.max(4, Math.hypot(dx, dy))) * 55;
+              p.vy += b.vy * 0.35 + (dy / Math.max(4, Math.hypot(4, Math.hypot(dx, dy)))) * 55;
+              p.settledTime = 0;
+            }
+          }
+        }
+
+        // --- 左右・手前の縁での跳ね返り連鎖（反発係数 0.75 ＋ 奥向きベクトル補正） ---
+        let hitRim = false;
+        let hitSpeed = 0;
+
+        if (b.x - b.rx < TRAY.x) {
+          b.x = TRAY.x + b.rx;
+          if (b.vx < 0) {
+            hitSpeed = Math.hypot(b.vx, b.vy);
+            const bounceSpd = hitSpeed * 0.75;
+            b.vx = Math.max(Math.abs(b.vx) * 0.75, bounceSpd * 0.62);
+            b.vy = -Math.max(Math.abs(b.vy) * 0.75, bounceSpd * 0.48, 85);
+            b.vAngle = 0.9;
+            hitRim = true;
+          }
+        } else if (b.x + b.rx > TRAY.right) {
+          b.x = TRAY.right - b.rx;
+          if (b.vx > 0) {
+            hitSpeed = Math.hypot(b.vx, b.vy);
+            const bounceSpd = hitSpeed * 0.75;
+            b.vx = -Math.max(Math.abs(b.vx) * 0.75, bounceSpd * 0.62);
+            b.vy = -Math.max(Math.abs(b.vy) * 0.75, bounceSpd * 0.48, 85);
+            b.vAngle = -0.9;
+            hitRim = true;
+          }
+        }
+
+        if (b.y + b.ry > TRAY.bottom) {
+          b.y = TRAY.bottom - b.ry;
+          if (b.vy > 0) {
+            hitSpeed = Math.max(hitSpeed, Math.hypot(b.vx, b.vy));
+            b.vy = -Math.max(Math.abs(b.vy) * 0.75, 110);
+            b.vx *= 0.75;
+            hitRim = true;
+          }
+        }
+
+        if (hitRim && hitSpeed > 25) {
+          triggerHopAndTilt(b, b.vx, b.vy, 11, 0.19);
+          spawnBreadCrumbs(b, b.vx * 0.25, b.vy * 0.25, 0);
+          Sound.playRimKnock(clamp(hitSpeed / 280, 0.3, 1.0));
+        }
+
+        // 奥の一辺 (Y = 390 px) を重心が越えたら段差の下のカゴへ落下
+        if (b.y <= TRAY.y) {
+          startBreadFallingToBasket(b);
+        }
+      }
+
+      // --- パン同士の接触：玉突き連鎖（ぶつかられたパンも小さく跳ねて同じ方向へ逃げる） ---
+      for (let i = 0; i < breads.length; i++) {
+        const a = breads[i];
+        if (a.state !== 'tray') continue;
+
+        for (let j = i + 1; j < breads.length; j++) {
+          const b = breads[j];
+          if (b.state !== 'tray') continue;
+
+          const sumRx = a.rx + b.rx;
+          const sumRy = a.ry + b.ry;
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const nxEll = dx / sumRx;
+          const nyEll = dy / sumRy;
+          const dNorm = Math.hypot(nxEll, nyEll);
+
+          if (dNorm < 1.0 && dNorm > 0.0001) {
+            const overlap = 1.0 - dNorm;
+            const ux = nxEll / dNorm;
+            const uy = nyEll / dNorm;
+            const sepX = ux * sumRx * overlap * 0.52;
+            const sepY = uy * sumRy * overlap * 0.52;
+
+            a.x -= sepX;
+            b.x += sepX;
+            if (dy < 0) {
+              a.y -= sepY * 0.25;
+              b.y += sepY * 1.45;
+            } else {
+              a.y -= sepY * 1.45;
+              b.y += sepY * 0.25;
+            }
+
+            a.x = clamp(a.x, TRAY.x + a.rx, TRAY.right - a.rx);
+            b.x = clamp(b.x, TRAY.x + b.rx, TRAY.right - b.rx);
+            a.y = Math.min(a.y, TRAY.bottom - a.ry);
+            b.y = Math.min(b.y, TRAY.bottom - b.ry);
+
+            // 衝突前の逃走ベクトルを保持
+            const preVxA = a.vx, preVyA = a.vy;
+            const preVxB = b.vx, preVyB = b.vy;
+            const preSpdA = Math.hypot(preVxA, preVyA);
+            const preSpdB = Math.hypot(preVxB, preVyB);
+
+            const distReal = Math.max(1, Math.hypot(dx, dy));
+            const nrx = dx / distReal;
+            const nry = dy / distReal;
+            const rvx = preVxB - preVxA;
+            const rvy = preVyB - preVyA;
+            const relNormal = rvx * nrx + rvy * nry;
+
+            let collidedHard = false;
+
+            // a が逃走中で b にぶつかった場合：b も小さく跳ねて a と同じ方向へ逃げる
+            const aMovingIntoB = (preVxA * nrx + preVyA * nry) > 8;
+            const bMovingIntoA = -(preVxB * nrx + preVyB * nry) > 8;
+
+            if ((preSpdA > 35 || a.timeSinceScare < 1.1) && preSpdA > 24 && aMovingIntoB && preSpdA >= preSpdB * 0.9 && b.chainCooldown <= 0) {
+              b.chainCooldown = 0.18;
+              const sameDirX = preVxA / preSpdA;
+              const sameDirY = preVyA / preSpdA;
+              scareBread(b, a.x, a.y, true, sameDirX, sameDirY, preSpdA);
+              // ぶつけた側の a も方向を保ったまま自然に減速継続
+              a.vx = preVxA * 0.72 - nrx * 18;
+              a.vy = Math.min(-45, preVyA * 0.76);
+              collidedHard = true;
+            } else if ((preSpdB > 35 || b.timeSinceScare < 1.1) && preSpdB > 24 && bMovingIntoA && preSpdB >= preSpdA * 0.9 && a.chainCooldown <= 0) {
+              a.chainCooldown = 0.18;
+              const sameDirX = preVxB / preSpdB;
+              const sameDirY = preVyB / preSpdB;
+              scareBread(a, b.x, b.y, true, sameDirX, sameDirY, preSpdB);
+              // ぶつけた側の b も方向を保ったまま自然に減速継続
+              b.vx = preVxB * 0.72 + nrx * 18;
+              b.vy = Math.min(-45, preVyB * 0.76);
+              collidedHard = true;
+            } else if (relNormal < 0) {
+              const imp = -relNormal * 0.82;
+              a.vx -= nrx * imp * 0.75;
+              a.vy = Math.min(0, a.vy - nry * imp * 0.45);
+              b.vx += nrx * imp * 0.85;
+              b.vy = Math.min(0, b.vy + nry * imp * 0.85);
+            }
+
+            if (collidedHard || Math.abs(relNormal) > 55) {
+              Sound.playBreadPuff(clamp(Math.max(preSpdA, preSpdB) / 280, 0.3, 1.0));
+              if (!collidedHard) {
+                spawnBreadCrumbs(preSpdA > preSpdB ? b : a, nrx * 40, -60, -2);
+              }
+            }
+
+            if (a.y <= TRAY.y) startBreadFallingToBasket(a);
+            if (b.y <= TRAY.y) startBreadFallingToBasket(b);
+          }
+        }
+      }
+    }
+
+    // トレー上の残り個数をカウント（残り3個以下になるとプルプル震える段階判定）
+    let remainingOnTray = 0;
+    for (let i = 0; i < breads.length; i++) {
+      if (breads[i].state === 'tray') remainingOnTray++;
+    }
+    const isLastFewStage = remainingOnTray > 0 && remainingOnTray <= 3;
+
+    // トレー上のパン個体のスクワッシュ＆着地クッション・警戒ぷるぷる・残り3個以下プルプル震え・呼吸膨縮
+    for (let i = 0; i < breads.length; i++) {
+      const b = breads[i];
+      if (b.state !== 'tray') {
+        b.fewTrembleX = 0;
+        b.fewTrembleY = 0;
+        b.fewTrembleRot = 0;
+        continue;
+      }
+
+      if (isLastFewStage) {
+        const urgency = 1.0 + (3 - remainingOnTray) * 0.24;
+        const freq = 48 + (3 - remainingOnTray) * 5;
+        const hopAtten = b.isHopping ? 0.35 : 1.0;
+        b.fewTrembleX = (Math.sin(elapsedSec * freq + b.id * 1.9) * 2.4 + Math.cos(elapsedSec * freq * 1.31 + b.seed * 7) * 0.85) * urgency * hopAtten;
+        b.fewTrembleY = Math.cos(elapsedSec * freq * 1.17 + b.id * 2.7) * 1.55 * urgency * hopAtten;
+        b.fewTrembleRot = Math.sin(elapsedSec * freq * 0.94 + b.id * 3.3) * 0.044 * urgency * hopAtten;
+      } else {
+        b.fewTrembleX = 0;
+        b.fewTrembleY = 0;
+        b.fewTrembleRot = 0;
+      }
+
+      if (b.isHopping) {
+        // 跳ね上がり中：軽く伸びやかに浮き上がる
+        b.squashX = lerp(b.squashX, 0.95, Math.min(1, dt * 18));
+        b.squashY = lerp(b.squashY, 1.06, Math.min(1, dt * 18));
+      } else if (b.landSettle > 0) {
+        // 着地した瞬間の柔らかなクッション復元
+        const s = Math.sin(b.landSettle * Math.PI) * 0.085;
+        b.squashX = 1.0 + s;
+        b.squashY = 1.0 - s * 0.85;
+      } else if (b.timeSinceScare < 1.2 && !b.shadowAlert && Math.hypot(b.vx, b.vy) > 35) {
+        const spd = Math.hypot(b.vx, b.vy);
+        const stretch = clamp(spd / 520, 0, 0.12);
+        b.squashX = lerp(b.squashX, 1 - stretch * 0.35, Math.min(1, dt * 14));
+        b.squashY = lerp(b.squashY, 1 + stretch * 0.45, Math.min(1, dt * 14));
+      } else if (isLastFewStage) {
+        // 残り3個以下：残ったパンが身を縮めてプルプル震える
+        const urgency = 1.0 + (3 - remainingOnTray) * 0.22;
+        const puru = Math.sin(elapsedSec * 54 + b.id * 2.3) * 0.030 * urgency;
+        const shrink = b.shadowAlert ? 0.935 : 0.962;
+        b.squashX = lerp(b.squashX, shrink + puru, Math.min(1, dt * 24));
+        b.squashY = lerp(b.squashY, shrink - puru, Math.min(1, dt * 24));
+      } else if (b.shadowAlert || b.timeSinceScare < 4.0) {
+        const shrink = b.shadowAlert ? 0.935 : 0.96;
+        const tremor = Math.sin(elapsedSec * 54 + b.id * 2.1) * (b.shadowAlert ? 0.018 : 0.011);
+        b.squashX = lerp(b.squashX, shrink + tremor, Math.min(1, dt * 20));
+        b.squashY = lerp(b.squashY, shrink - tremor, Math.min(1, dt * 20));
+      } else {
+        const breath = Math.sin(elapsedSec * 1.9 + b.breathPhase) * 0.018;
+        b.squashX = lerp(b.squashX, 1.0 + breath, Math.min(1, dt * 8));
+        b.squashY = lerp(b.squashY, 1.0 + breath * 0.85, Math.min(1, dt * 8));
+      }
+    }
+
+    // カゴの沈み込み補間（最大 10 px）
+    sinkSmoothed = lerp(sinkSmoothed, basketLandedCount / 24, Math.min(1, dt * 5.5));
+
+    // 可動粒子更新
+    for (let i = activeCrumbs.length - 1; i >= 0; i--) {
+      const p = activeCrumbs[i];
+      if (p.z > 0 || p.vz > 0) {
+        p.vz -= 760 * dt;
+        p.z += p.vz * dt;
+        if (p.z <= 0) {
+          p.z = 0;
+          p.vz = 0;
+        }
+      }
+      const drag = p.z > 0 ? 3.2 : 7.5;
+      const f = Math.exp(-drag * dt);
+      p.vx *= f;
+      p.vy *= f;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.rot += p.vRot * dt * (Math.hypot(p.vx, p.vy) / 100);
+
+      if (p.x < TRAY.x + 3) { p.x = TRAY.x + 3; p.vx *= -0.25; }
+      if (p.x > TRAY.right - 3) { p.x = TRAY.right - 3; p.vx *= -0.25; }
+      if (p.y > TRAY.bottom - 3) { p.y = TRAY.bottom - 3; p.vy *= -0.25; }
+
+      if (p.y < TRAY.y - 2) {
+        activeCrumbs.splice(i, 1);
+        continue;
+      }
+
+      if (p.z <= 0 && Math.hypot(p.vx, p.vy) < 4.5) {
+        p.settledTime += dt;
+        if (p.settledTime >= 0.35) {
+          bakeSingleCrumb(p);
+          activeCrumbs.splice(i, 1);
+        }
+      }
+    }
+
+    // 白と黄色の同心円音波リング更新
+    for (let i = soundRings.length - 1; i >= 0; i--) {
+      const sr = soundRings[i];
+      if (sr.delay > 0) {
+        sr.delay -= dt;
+      } else {
+        sr.age += dt;
+        if (sr.age >= sr.dur) soundRings.splice(i, 1);
+      }
+    }
+
+    // 放射状の短い衝撃線更新
+    for (let i = impactSparks.length - 1; i >= 0; i--) {
+      const sp = impactSparks[i];
+      if (sp.delay > 0) {
+        sp.delay -= dt;
+      } else {
+        sp.age += dt;
+        if (sp.age >= sp.dur) impactSparks.splice(i, 1);
+      }
+    }
+
+    // 紙吹雪の舞い更新
+    for (let i = confettiPieces.length - 1; i >= 0; i--) {
+      const c = confettiPieces[i];
+      if (c.delay > 0) {
+        c.delay -= dt;
+        continue;
+      }
+      c.age += dt;
+      if (c.age >= c.life || c.y > LH + 60) {
+        confettiPieces.splice(i, 1);
+        continue;
+      }
+      c.vx *= Math.exp(-2.1 * dt);
+      c.vy = lerp(c.vy, c.terminalVy, Math.min(1, dt * 2.3));
+      const sway = Math.sin(elapsedSec * c.swayFreq + c.swayPhase) * c.swayAmp;
+      c.x += (c.vx + sway) * dt;
+      c.y += c.vy * dt;
+      c.rot += c.vRot * dt;
+      c.flipPhase += c.flipSpeed * dt;
+    }
+
+    // トレー上のパンの湯気
+    const traySteamIntensity = lerp(1.0, 0.24, smoothstep(18, 58, elapsedSec));
+    for (let i = 0; i < breads.length; i++) {
+      const b = breads[i];
+      if (b.state !== 'tray') continue;
+      if (Math.random() < dt * 2.6 * traySteamIntensity && traySteams.length < 110) {
+        traySteams.push({
+          x: b.x + rand(-b.rx * 0.48, b.rx * 0.48),
+          y: b.y - b.z - rand(2, b.ry * 0.45),
+          vx: rand(-8, 10),
+          vy: -rand(20, 38),
+          r: rand(10, 20),
+          grow: rand(14, 24),
+          age: 0,
+          life: rand(1.1, 1.9),
+          maxA: rand(0.13, 0.24) * (0.45 + 0.55 * traySteamIntensity)
+        });
+      }
+    }
+    for (let i = traySteams.length - 1; i >= 0; i--) {
+      const s = traySteams[i];
+      s.age += dt;
+      if (s.age >= s.life) {
+        traySteams.splice(i, 1);
+        continue;
+      }
+      s.x += (s.vx + Math.sin(elapsedSec * 2 + i) * 6) * dt;
+      s.y += s.vy * dt;
+      s.r += s.grow * dt;
+    }
+
+    // カゴ上方の湯気だまり（0 → 最大90個）
+    const targetBasketSteam = Math.round((basketLandedCount / 24) * MAX_BASKET_STEAM);
+    while (basketSteams.length < targetBasketSteam) {
+      const landedIdx = Math.floor(Math.random() * Math.max(1, basketLandedCount));
+      const slot = basketSlots[Math.min(landedIdx, basketSlots.length - 1)];
+      basketSteams.push({
+        x: (slot ? slot.x : rand(BASKET.x + 80, BASKET.right - 80)) + rand(-36, 36),
+        y: (slot ? slot.y : rand(BASKET.y + 40, BASKET.bottom - 40)) + rand(-18, 10),
+        vx: rand(-10, 12),
+        vy: -rand(16, 34),
+        r: rand(16, 30),
+        grow: rand(14, 26),
+        age: rand(0, 0.4),
+        life: rand(1.6, 2.8),
+        phase: rand(0, Math.PI * 2)
+      });
+    }
+    for (let i = basketSteams.length - 1; i >= 0; i--) {
+      const s = basketSteams[i];
+      s.age += dt;
+      if (s.age >= s.life) {
+        if (basketSteams.length <= targetBasketSteam && basketLandedCount > 0) {
+          const landedIdx = Math.floor(Math.random() * basketLandedCount);
+          const slot = basketSlots[Math.min(landedIdx, basketSlots.length - 1)];
+          s.x = slot.x + rand(-34, 34);
+          s.y = slot.y + sinkSmoothed * 10 + rand(-16, 8);
+          s.age = 0;
+          s.r = rand(16, 28);
+          s.life = rand(1.6, 2.8);
+        } else {
+          basketSteams.splice(i, 1);
+        }
+        continue;
+      }
+      s.x += (s.vx + Math.sin(elapsedSec * 1.6 + s.phase) * 9) * dt;
+      s.y += s.vy * dt;
+      s.r += s.grow * dt;
+    }
+
+    // 漂う金色の小麦粉微粒子
+    for (let i = 0; i < flourMotes.length; i++) {
+      const m = flourMotes[i];
+      m.x += (m.vx + Math.sin(elapsedSec * 0.7 + m.phase) * 7) * dt;
+      m.y += (m.vy + Math.cos(elapsedSec * 0.9 + m.phase) * 5) * dt;
+      if (m.x > LW - 30) m.x = 30;
+      if (m.x < 30) m.x = LW - 30;
+      if (m.y > LH - 30) m.y = 30;
+      if (m.y < 30) m.y = LH - 30;
+    }
+  }
+
+  // --- 系統A：明るい配色を保った朝のパン屋の光と空気の移ろい ---
+  function getMorningAtmosphere(t) {
+    const p2 = smoothstep(18, 38, t);
+    const p3 = smoothstep(43, 68, t);
+    const p4 = smoothstep(73, 95, t);
+
+    return {
+      earlyFreshAlpha: (1 - p2) * 0.10,
+      sunbeamAlpha: lerp(0, 0.18, p2) * lerp(1.0, 1.22, p3) * lerp(1.0, 0.95, p4),
+      moteAlpha: p2,
+      goldenDepth: p3,
+      fullWarmth: p4,
+      dewyGloss: lerp(0.32, 0.15, p3) + p4 * 0.08,
+      metalHighlight: lerp(0.72, 1.0, p3),
+      sheenReflect: lerp(0.82, 1.35, p3 * 0.6 + p4 * 0.4)
+    };
+  }
+
+  // --- 描画ルーチン群 ---
+
+  // トレー奥の口元（Y = 390 px）の段差の影と断面を描き「奥のカゴへ落ちる」構造を明確にする
+  function drawBackMouthDropShadow() {
+    const rt = TRAY.rimThick;
+    const mouthLeft = TRAY.x;
+    const mouthRight = TRAY.right;
+    const outerLeft = TRAY.x - rt;
+    const outerRight = TRAY.right + rt;
+
+    ctx.save();
+
+    // 1. 段差45px下のカゴ手前・テーブル間隙へ落ちる「段差の影」（オーバーハング投影シャドウ）
+    const stepShadowH = 46;
+    const shadowG = ctx.createLinearGradient(0, TRAY.y, 0, TRAY.y - stepShadowH);
+    shadowG.addColorStop(0.0,  'rgba(48, 24, 6, 0.58)');
+    shadowG.addColorStop(0.24, 'rgba(54, 27, 7, 0.44)');
+    shadowG.addColorStop(0.55, 'rgba(62, 32, 9, 0.24)');
+    shadowG.addColorStop(0.82, 'rgba(68, 36, 10, 0.08)');
+    shadowG.addColorStop(1.0,  'rgba(68, 36, 10, 0)');
+    ctx.fillStyle = shadowG;
+    ctx.beginPath();
+    ctx.moveTo(outerLeft - 4, TRAY.y);
+    ctx.lineTo(outerRight + 8, TRAY.y);
+    ctx.lineTo(outerRight + 14, TRAY.y - stepShadowH);
+    ctx.lineTo(outerLeft + 4, TRAY.y - stepShadowH);
+    ctx.closePath();
+    ctx.fill();
+
+    // 口元直下のくっきりした深いクレバス暗部（段差の切れ目）
+    const creviceG = ctx.createLinearGradient(0, TRAY.y - 2, 0, TRAY.y - 18);
+    creviceG.addColorStop(0, 'rgba(32, 14, 3, 0.65)');
+    creviceG.addColorStop(0.55, 'rgba(42, 19, 4, 0.34)');
+    creviceG.addColorStop(1, 'rgba(42, 19, 4, 0)');
+    ctx.fillStyle = creviceG;
+    ctx.fillRect(mouthLeft - 2, TRAY.y - 18, TRAY.w + 4, 18);
+
+    // 2. トレー床板自体の奥端厚み断面（Y = 382 〜 390：高い棚板の崖っぷち断面）
+    const cliffG = ctx.createLinearGradient(0, TRAY.y - 9, 0, TRAY.y);
+    cliffG.addColorStop(0, '#72461f');
+    cliffG.addColorStop(0.65, '#9d6837');
+    cliffG.addColorStop(1, '#b87f49');
+    ctx.fillStyle = cliffG;
+    ctx.fillRect(outerLeft, TRAY.y - 9, TRAY.w + rt * 2, 9);
+
+    // 開口部の面取りエッジライン（左右の壁がなく、ここだけ開いていることを強調）
+    ctx.fillStyle = 'rgba(255, 240, 206, 0.72)';
+    ctx.fillRect(mouthLeft, TRAY.y - 1.2, TRAY.w, 2.4);
+
+    ctx.restore();
+  }
+
+  // トレー左右の立体的な立ち上がり縁（奥の Y = 390 で壁が途切れる木口断面を含む）
+  function drawTraySideRims(atm) {
+    const rt = TRAY.rimThick; // 22px
+
+    // 左の縁 (X = 181 .. 203)
+    {
+      // 奥の端（Y = 390）で壁がスパッと終わる立体木口（エンドキャップ）
+      const capG = ctx.createLinearGradient(0, TRAY.y - 15, 0, TRAY.y);
+      capG.addColorStop(0, '#966234');
+      capG.addColorStop(1, '#784b23');
+      ctx.fillStyle = capG;
+      ctx.beginPath();
+      ctx.roundRect(TRAY.x - rt, TRAY.y - 14, rt, 15, [4, 4, 0, 0]);
+      ctx.fill();
+
+      // 内側立ち上がり壁面
+      const inG = ctx.createLinearGradient(TRAY.x - 3, 0, TRAY.x + 5, 0);
+      inG.addColorStop(0, '#8d5b30');
+      inG.addColorStop(1, '#b07b48');
+      ctx.fillStyle = inG;
+      ctx.fillRect(TRAY.x - 3, TRAY.y, 6, TRAY.h + rt);
+
+      // 天面
+      const topG = ctx.createLinearGradient(TRAY.x - rt, 0, TRAY.x, 0);
+      topG.addColorStop(0, '#bc8a56');
+      topG.addColorStop(0.32, '#edd0a3');
+      topG.addColorStop(0.86, '#d9b07c');
+      topG.addColorStop(1, '#9d6c3b');
+      ctx.fillStyle = topG;
+      ctx.beginPath();
+      ctx.roundRect(TRAY.x - rt, TRAY.y - 1, rt, TRAY.h + rt + 1, [4, 2, 0, 8]);
+      ctx.fill();
+
+      ctx.fillStyle = `rgba(255, 246, 222, ${0.38 + atm.goldenDepth * 0.24})`;
+      ctx.fillRect(TRAY.x - 3, TRAY.y, 2, TRAY.h);
+    }
+
+    // 右の縁 (X = 1163 .. 1185)
+    {
+      // 奥の端（Y = 390）で壁が終わる立体木口
+      const capG = ctx.createLinearGradient(0, TRAY.y - 15, 0, TRAY.y);
+      capG.addColorStop(0, '#8e5c30');
+      capG.addColorStop(1, '#70451f');
+      ctx.fillStyle = capG;
+      ctx.beginPath();
+      ctx.roundRect(TRAY.right, TRAY.y - 14, rt, 15, [4, 4, 0, 0]);
+      ctx.fill();
+
+      // 天面
+      const topG = ctx.createLinearGradient(TRAY.right, 0, TRAY.right + rt, 0);
+      topG.addColorStop(0, '#926033');
+      topG.addColorStop(0.18, '#e2be8d');
+      topG.addColorStop(0.82, '#cea36e');
+      topG.addColorStop(1, '#9a6939');
+      ctx.fillStyle = topG;
+      ctx.beginPath();
+      ctx.roundRect(TRAY.right, TRAY.y - 1, rt, TRAY.h + rt + 1, [2, 4, 8, 0]);
+      ctx.fill();
+
+      ctx.fillStyle = `rgba(255, 242, 212, ${0.32 + atm.goldenDepth * 0.26})`;
+      ctx.fillRect(TRAY.right, TRAY.y, 3, TRAY.h);
+    }
+  }
+
+  function drawTrayFrontRim(atm) {
+    const rt = TRAY.rimThick;
+    const rx = TRAY.x - rt;
+    const rw = TRAY.w + rt * 2;
+    const ry = TRAY.bottom;
+
+    const faceG = ctx.createLinearGradient(0, ry + rt - 2, 0, ry + rt + 14);
+    faceG.addColorStop(0, '#966335');
+    faceG.addColorStop(1, '#68401e');
+    ctx.fillStyle = faceG;
+    ctx.beginPath();
+    ctx.roundRect(rx, ry + rt - 4, rw, 15, [0, 0, 9, 9]);
+    ctx.fill();
+
+    const topG = ctx.createLinearGradient(0, ry - 2, 0, ry + rt);
+    topG.addColorStop(0, '#9d6b3b');
+    topG.addColorStop(0.18, '#efd2a6');
+    topG.addColorStop(0.82, '#d5ab77');
+    topG.addColorStop(1, '#a67442');
+    ctx.fillStyle = topG;
+    ctx.beginPath();
+    ctx.roundRect(rx, ry - 1, rw, rt + 1, [2, 2, 6, 6]);
+    ctx.fill();
+
+    ctx.fillStyle = `rgba(255, 248, 224, ${0.38 + atm.goldenDepth * 0.24})`;
+    ctx.fillRect(rx + 4, ry + 1, rw - 8, 2.2);
+  }
+
+  // 単体のパン描画（カゴ内は完全等倍1:1、トレー上は跳ね上がり＆逃走方向への傾き＆残り3個以下プルプル震え対応）
+  function drawBreadItem(b, atm, extraOffsetY = 0) {
+    const isBasket = b.state === 'basket';
+    const isTray = b.state === 'tray';
+    const trX = isTray ? b.fewTrembleX : 0;
+    const trY = isTray ? b.fewTrembleY : 0;
+    const trRot = isTray ? b.fewTrembleRot : 0;
+
+    const drawX = b.x + trX;
+    const drawY = b.y + extraOffsetY + trY;
+    const lift = b.z + (isBasket ? Math.sin(b.landBounce * Math.PI) * 3.5 : 0);
+
+    const sx = isBasket ? 1.0 : b.squashX;
+    const sy = isBasket ? 1.0 : b.squashY;
+    const rot = isBasket ? 0.0 : (b.angle + b.currentTilt + trRot);
+    const pitch = isBasket ? 0.0 : b.currentPitch;
+
+    // 1. パンのドロップシャドウ
+    ctx.save();
+    const shOffX = 4 + lift * 0.30 + atm.goldenDepth * 3.0;
+    const shOffY = 5 + lift * 0.42 + atm.goldenDepth * 2.2;
+    ctx.translate(drawX + shOffX, drawY + shOffY);
+    ctx.rotate(rot);
+    const shScale = Math.max(0.74, 1 - lift * 0.0045);
+    ctx.scale(sx * shScale, sy * shScale);
+    const shAlpha = (0.24 + atm.goldenDepth * 0.09) * Math.max(0.42, 1 - lift * 0.008);
+    const shG = ctx.createRadialGradient(0, 0, Math.min(b.rx, b.ry) * 0.2, 0, 0, Math.max(b.rx, b.ry) * 1.12);
+    shG.addColorStop(0, `rgba(62, 30, 8, ${shAlpha})`);
+    shG.addColorStop(0.72, `rgba(68, 34, 9, ${shAlpha * 0.62})`);
+    shG.addColorStop(1, 'rgba(68, 34, 9, 0)');
+    ctx.fillStyle = shG;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, b.rx * 1.12, b.ry * 1.12, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 2. パン本体スプライト描画
+    ctx.save();
+    // 跳ね上がり中は逃げる方向へわずかに前傾シフト＋ピッチ圧縮をかけて「逃げる方向へ傾いてから着地」を表現
+    const leanShiftX = pitch * b.escDirX * 6.5;
+    const leanShiftY = pitch * b.escDirY * 6.5;
+    ctx.translate(drawX + leanShiftX, drawY - lift + leanShiftY);
+
+    if (pitch > 0.002) {
+      const escAng = Math.atan2(b.escDirY, b.escDirX);
+      ctx.rotate(escAng);
+      ctx.scale(1.0 - 0.10 * pitch, 1.0 + 0.05 * pitch);
+      ctx.rotate(-escAng);
+    }
+
+    ctx.rotate(rot);
+    ctx.scale(sx, sy);
+    ctx.drawImage(b.sprite, -SPRITE_W * 0.5, -SPRITE_H * 0.5, SPRITE_W, SPRITE_H);
+
+    if (atm.dewyGloss > 0.02 || atm.goldenDepth > 0.02) {
+      const hlAlpha = atm.dewyGloss * 0.42 + atm.goldenDepth * 0.20;
+      const hlG = ctx.createRadialGradient(
+        -b.rx * 0.28, -b.ry * 0.32, 2,
+        -b.rx * 0.2, -b.ry * 0.25, Math.max(b.rx, b.ry) * 0.85
+      );
+      hlG.addColorStop(0, `rgba(255, 250, 228, ${hlAlpha})`);
+      hlG.addColorStop(1, 'rgba(255, 235, 185, 0)');
+      ctx.fillStyle = hlG;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, b.rx * 0.92, b.ry * 0.92, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawActiveCrumbs() {
+    for (let i = 0; i < activeCrumbs.length; i++) {
+      const p = activeCrumbs[i];
+      ctx.save();
+      ctx.translate(p.x, p.y - p.z);
+      ctx.rotate(p.rot);
+      ctx.globalAlpha = p.alpha;
+
+      if (p.kind === 'flour') {
+        const fg = ctx.createRadialGradient(0, 0, 0, 0, 0, p.size);
+        fg.addColorStop(0, 'rgba(255, 253, 248, 0.94)');
+        fg.addColorStop(1, 'rgba(255, 253, 248, 0)');
+        gFillCircle(ctx, fg, p.size);
+      } else if (p.kind === 'sesameW' || p.kind === 'sesameB') {
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, p.size * 1.1, p.size * 0.64, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.moveTo(-p.size, -p.size * 0.4);
+        ctx.lineTo(p.size * 0.3, -p.size * 0.85);
+        ctx.lineTo(p.size, p.size * 0.25);
+        ctx.lineTo(-p.size * 0.2, p.size * 0.8);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  function gFillCircle(c, style, r) {
+    c.fillStyle = style;
+    c.beginPath();
+    c.arc(0, 0, r, 0, Math.PI * 2);
+    c.fill();
+  }
+
+  // 白と黄色の同心円の音波リング＋放射状の短い衝撃線の描画
+  function drawSoundEffects() {
+    // 1. 白と黄色の同心円音波リング
+    for (let i = 0; i < soundRings.length; i++) {
+      const sr = soundRings[i];
+      if (sr.delay > 0) continue;
+      const t = clamp(sr.age / sr.dur, 0, 1);
+      const easeOut = 1 - Math.pow(1 - t, 2.3);
+      const radius = lerp(sr.startR, sr.maxR, easeOut);
+      const alpha = Math.pow(1 - t, 1.25) * 0.94;
+      const lw = lerp(sr.widthStart, sr.widthEnd, t);
+
+      ctx.save();
+      // 明るい背景でも白と黄色がくっきり映える柔らかな温色コントラスト縁
+      ctx.strokeStyle = `rgba(128, 76, 20, ${alpha * 0.28})`;
+      ctx.lineWidth = lw + 2.4;
+      ctx.beginPath();
+      ctx.arc(sr.x, sr.y, radius, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 本体リング（白または鮮やかな黄色）
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = sr.color;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.arc(sr.x, sr.y, radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 2. 放射状の短い衝撃線
+    for (let i = 0; i < impactSparks.length; i++) {
+      const sp = impactSparks[i];
+      if (sp.delay > 0) continue;
+      const t = clamp(sp.age / sp.dur, 0, 1);
+      const ease = 1 - Math.pow(1 - t, 2.1);
+      const rInner = lerp(sp.rStart, sp.rEnd, ease);
+      const segLen = sp.len * (1 - t * 0.52);
+      const rOuter = rInner + segLen;
+      const alpha = (1 - t) * 0.96;
+
+      const cos = Math.cos(sp.angle);
+      const sin = Math.sin(sp.angle);
+      const x0 = sp.x + cos * rInner;
+      const y0 = sp.y + sin * rInner;
+      const x1 = sp.x + cos * rOuter;
+      const y1 = sp.y + sin * rOuter;
+      const lw = lerp(sp.width, 1.2, t);
+
+      ctx.save();
+      ctx.lineCap = 'round';
+
+      // コントラスト下地
+      ctx.strokeStyle = `rgba(128, 76, 20, ${alpha * 0.30})`;
+      ctx.lineWidth = lw + 2.2;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+
+      // 白・黄色の衝撃線本体
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = sp.color;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // ステンレストング（全長220px、先端中心が tx, ty に正確に一致し、全体が画面内に収まる角度）
+  function drawTongsAndShadow(atm) {
+    if (tongState.retireProgress >= 0.99) return;
+
+    const tx = tongState.x;
+    const ty = tongState.y;
+    const gap = tongState.gap;
+
+    // 画面右端・下端でも後端が切れず自然な右手持ちに見える角度（全長220px: 先端 -12px 〜 後端 +208px）
+    const handleVecX = lerp(155, 85, smoothstep(920, 1220, tx));
+    const handleVecY = lerp(138, 95, smoothstep(760, 940, ty));
+    const bodyAngle = Math.atan2(handleVecY, handleVecX) + tongState.idleAngle;
+    const backEnd = 208; // 先端 -12px から後端 +208px まで全長 220px
+
+    // 1. トレー上に落ちるトングの影
+    ctx.save();
+    const shOffsetX = 14 + (tongState.isDragging ? 6 : 2);
+    const shOffsetY = 24 + (tongState.isDragging ? 8 : 3);
+    ctx.translate(tx + shOffsetX, ty + shOffsetY);
+    ctx.rotate(bodyAngle);
+
+    if (tongState.isDragging) {
+      const umbra = ctx.createRadialGradient(4, 0, 10, 4, 0, TONG.shadowAlertRadius * 0.88);
+      umbra.addColorStop(0, 'rgba(58, 30, 8, 0.20)');
+      umbra.addColorStop(0.65, 'rgba(58, 30, 8, 0.08)');
+      umbra.addColorStop(1, 'rgba(58, 30, 8, 0)');
+      ctx.fillStyle = umbra;
+      ctx.beginPath();
+      ctx.arc(4, 0, TONG.shadowAlertRadius * 0.88, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.strokeStyle = tongState.isDragging ? 'rgba(52, 26, 6, 0.30)' : 'rgba(52, 26, 6, 0.20)';
+    ctx.fillStyle = tongState.isDragging ? 'rgba(52, 26, 6, 0.28)' : 'rgba(52, 26, 6, 0.18)';
+    ctx.lineWidth = 10;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const halfG = gap * 0.5;
+    const pivotGap = 11;
+    [-1, 1].forEach(side => {
+      ctx.beginPath();
+      ctx.moveTo(backEnd - 14, side * pivotGap);
+      ctx.quadraticCurveTo(backEnd * 0.45, side * (halfG * 0.72 + 4), 4, side * halfG);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.ellipse(4, side * halfG, 17, 8.5, side * -0.1, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.beginPath();
+    ctx.arc(backEnd - 14, 0, pivotGap, -Math.PI * 0.5, Math.PI * 0.5);
+    ctx.stroke();
+    ctx.restore();
+
+    // 2. ステンレストング本体（先端中心 = tx, ty）
+    ctx.save();
+    const liftY = tongState.isDragging ? -6 : -2;
+    ctx.translate(tx, ty + liftY);
+    ctx.rotate(bodyAngle);
+
+    const drawScallopedTip = (cx, cy, side) => {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(side * -0.11);
+
+      // 先端は cx - 19.6 (= -12px) から cx + 22 (= +29.6px)
+      ctx.beginPath();
+      ctx.moveTo(22, -5.5);
+      ctx.lineTo(-4, -7.5);
+      ctx.arc(-11, -4.5, 4.2, -Math.PI * 0.6, Math.PI * 0.35);
+      ctx.arc(-15, 0, 4.6, -Math.PI * 0.5, Math.PI * 0.5);
+      ctx.arc(-11, 4.5, 4.2, -Math.PI * 0.35, Math.PI * 0.6);
+      ctx.lineTo(22, 5.5);
+      ctx.closePath();
+
+      const tipG = ctx.createLinearGradient(-18, -8, 20, 8);
+      tipG.addColorStop(0, '#f4f8fb');
+      tipG.addColorStop(0.35, '#b2bcc6');
+      tipG.addColorStop(0.68, '#ffffff');
+      tipG.addColorStop(1, '#78828d');
+      ctx.fillStyle = tipG;
+      ctx.fill();
+
+      ctx.strokeStyle = '#57606a';
+      ctx.lineWidth = 1.15;
+      ctx.stroke();
+
+      ctx.fillStyle = `rgba(255, 253, 244, ${0.52 * atm.metalHighlight})`;
+      ctx.beginPath();
+      ctx.ellipse(1, -1.2, 11, 2.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    };
+
+    [-1, 1].forEach(side => {
+      const tipY = side * halfG;
+      const baseY = side * pivotGap;
+
+      drawScallopedTip(7.6, tipY, side);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(backEnd - 16, baseY - 4.5);
+      ctx.quadraticCurveTo(backEnd * 0.46, side * (halfG * 0.72 + 2) - 4.8, 22, tipY - 4.2);
+      ctx.lineTo(22, tipY + 4.2);
+      ctx.quadraticCurveTo(backEnd * 0.46, side * (halfG * 0.72 + 2) + 4.8, backEnd - 16, baseY + 4.5);
+      ctx.closePath();
+
+      const armG = ctx.createLinearGradient(18, tipY - 6, backEnd - 12, baseY + 6);
+      armG.addColorStop(0, '#d7dfe7');
+      armG.addColorStop(0.28, '#85909b');
+      armG.addColorStop(0.54, '#fbfdff');
+      armG.addColorStop(0.78, '#a4aeb9');
+      armG.addColorStop(1, '#6f7984');
+      ctx.fillStyle = armG;
+      ctx.fill();
+
+      ctx.strokeStyle = '#525a63';
+      ctx.lineWidth = 1.15;
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(255, 252, 238, ${0.62 + atm.metalHighlight * 0.36})`;
+      ctx.lineWidth = 1.9;
+      ctx.beginPath();
+      ctx.moveTo(backEnd - 20, baseY - 1.2);
+      ctx.quadraticCurveTo(backEnd * 0.46, side * (halfG * 0.72 + 2) - 1.4, 26, tipY - 1.1);
+      ctx.stroke();
+      ctx.restore();
+    });
+
+    // 後端U字バネ部（外端 x = 208px → 先端 -12px から全長 220px）
+    ctx.beginPath();
+    ctx.arc(backEnd - 15.5, 0, pivotGap + 4.5, -Math.PI * 0.5, Math.PI * 0.5);
+    ctx.arc(backEnd - 15.5, 0, Math.max(2, pivotGap - 4.5), Math.PI * 0.5, -Math.PI * 0.5, true);
+    ctx.closePath();
+    const spG = ctx.createLinearGradient(backEnd - 18, -16, backEnd + 2, 16);
+    spG.addColorStop(0, '#edf2f7');
+    spG.addColorStop(0.5, '#86909b');
+    spG.addColorStop(1, '#e0e7ef');
+    ctx.fillStyle = spG;
+    ctx.fill();
+    ctx.strokeStyle = '#525a63';
+    ctx.lineWidth = 1.15;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  // 最後の1個がカゴに入った瞬間に舞う紙吹雪の描画
+  function drawConfetti() {
+    if (confettiPieces.length === 0) return;
+
+    for (let i = 0; i < confettiPieces.length; i++) {
+      const c = confettiPieces[i];
+      if (c.delay > 0) continue;
+
+      const fade = 1 - smoothstep(c.life * 0.72, c.life, c.age);
+      if (fade <= 0.01) continue;
+
+      const flip = Math.cos(c.flipPhase);
+      const scaleY = Math.max(0.14, Math.abs(flip));
+
+      ctx.save();
+      ctx.globalAlpha = fade * 0.94;
+      ctx.translate(c.x, c.y);
+      ctx.rotate(c.rot);
+
+      // 柔らかな落ち影
+      ctx.save();
+      ctx.translate(2, 4);
+      ctx.scale(1, scaleY);
+      ctx.fillStyle = 'rgba(72, 42, 12, 0.16)';
+      if (c.shape === 'round') {
+        ctx.beginPath();
+        ctx.arc(0, 0, c.h * 0.62, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillRect(-c.w * 0.5, -c.h * 0.5, c.w, c.h);
+      }
+      ctx.restore();
+
+      // 紙吹雪本体（表裏の回転で光沢がきらめく）
+      ctx.scale(1, scaleY);
+      ctx.fillStyle = c.color;
+      if (c.shape === 'round') {
+        ctx.beginPath();
+        ctx.arc(0, 0, c.h * 0.62, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.roundRect(-c.w * 0.5, -c.h * 0.5, c.w, c.h, 2);
+        ctx.fill();
+      }
+
+      if (flip > 0.25) {
+        ctx.fillStyle = `rgba(255, 255, 255, ${(flip - 0.25) * 0.35})`;
+        if (c.shape === 'round') {
+          ctx.beginPath();
+          ctx.arc(0, 0, c.h * 0.62, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillRect(-c.w * 0.5, -c.h * 0.5, c.w, c.h);
+        }
+      }
+
+      ctx.restore();
+    }
+  }
+
+  // --- メインレンダリング ---
+  function renderScene() {
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const atm = getMorningAtmosphere(elapsedSec);
+
+    // 1. 明るい木目の周囲テーブル描画
+    ctx.drawImage(tableLayer.canvas, 0, 0, LW, LH);
+
+    // 2. カゴの描画（赤と白のギンガムチェック敷布、重みで最大 10 px 沈み込む）
+    const totalSink = sinkSmoothed * 10.0;
+    const basketBodySink = totalSink * 0.55;
+    const clothExtraSink = totalSink * 0.45;
+
+    ctx.drawImage(
+      basketBackLayer.canvas,
+      BASKET.x - 20,
+      BASKET.y - 20 + basketBodySink,
+      BASKET.w + 40,
+      BASKET.h + 40
+    );
+    ctx.drawImage(
+      basketClothLayer.canvas,
+      BASKET.x - 20,
+      BASKET.y - 20 + basketBodySink + clothExtraSink,
+      BASKET.w + 40,
+      BASKET.h + 40
+    );
+
+    // 3. カゴの中のパン描画（歪まない完全等倍 8個×3段 の整列スロット）
+    for (let i = 0; i < basketSlots.length; i++) {
+      const sl = basketSlots[i];
+      if (sl.bread && sl.bread.state === 'basket') {
+        drawBreadItem(sl.bread, atm, totalSink);
+      }
+    }
+
+    // 4. カゴ手前側の編み縁描画
+    ctx.drawImage(
+      basketFrontRimLayer.canvas,
+      BASKET.x - 20,
+      BASKET.y - 20 + basketBodySink,
+      BASKET.w + 40,
+      BASKET.h + 40
+    );
+
+    // 5. トレーの奥の口元の「段差の影」と断面（カゴが45px下にあり奥へ落ちることが一目で分かる描画）
+    drawBackMouthDropShadow();
+
+    // 6. トレー底面描画
+    ctx.drawImage(trayBaseLayer.canvas, 0, 0, LW, LH);
+
+    // 7. カゴ上方の湯気だまり
+    if (basketLandedCount > 0) {
+      const hazeStrength = smoothstep(0, 24, basketLandedCount);
+      ctx.save();
+      const hx = BASKET.x + BASKET.w * 0.5;
+      const hy = BASKET.y + BASKET.h * 0.46 + totalSink * 0.5;
+      const hazeG = ctx.createRadialGradient(hx, hy, 40, hx, hy, BASKET.w * 0.54);
+      hazeG.addColorStop(0, `rgba(255, 253, 246, ${0.28 * hazeStrength})`);
+      hazeG.addColorStop(0.58, `rgba(255, 251, 242, ${0.16 * hazeStrength})`);
+      hazeG.addColorStop(1, 'rgba(255, 251, 242, 0)');
+      ctx.fillStyle = hazeG;
+      ctx.save();
+      ctx.translate(hx, hy);
+      ctx.scale(1.0, 0.36);
+      ctx.beginPath();
+      ctx.arc(0, 0, BASKET.w * 0.54, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      for (let i = 0; i < basketSteams.length; i++) {
+        const s = basketSteams[i];
+        const p = s.age / s.life;
+        const alpha = Math.sin(p * Math.PI) * (0.14 + 0.16 * hazeStrength);
+        const sg = ctx.createRadialGradient(s.x, s.y, 1, s.x, s.y, s.r);
+        sg.addColorStop(0, `rgba(255, 253, 248, ${alpha})`);
+        sg.addColorStop(1, 'rgba(255, 253, 248, 0)');
+        ctx.fillStyle = sg;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 8. トレー表面の蓄積レイヤー（バターの艶筋 ＋ 打ち粉・パンくず・ゴマ粒）
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(TRAY.x, TRAY.y, TRAY.w, TRAY.h);
+    ctx.clip();
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = clamp(0.76 * atm.sheenReflect, 0.68, 1.0);
+    ctx.drawImage(sheenLayer.canvas, TRAY.x, TRAY.y, TRAY.w, TRAY.h);
+    ctx.restore();
+
+    ctx.drawImage(bakedCrumbLayer.canvas, TRAY.x, TRAY.y, TRAY.w, TRAY.h);
+    drawActiveCrumbs();
+    ctx.restore();
+
+    // 9. 段差を越えてカゴへ落下中のパン
+    const fallingBreads = breads.filter(b => b.state === 'falling');
+    fallingBreads.sort((a, b) => a.y - b.y);
+    for (let i = 0; i < fallingBreads.length; i++) {
+      drawBreadItem(fallingBreads[i], atm, 0);
+    }
+
+    // 10. トレー左右の立体的な縁
+    drawTraySideRims(atm);
+
+    // 11. トレー上のパン（Y昇順ソート）
+    const onTrayBreads = breads.filter(b => b.state === 'tray');
+    onTrayBreads.sort((a, b) => a.y - b.y);
+    for (let i = 0; i < onTrayBreads.length; i++) {
+      drawBreadItem(onTrayBreads[i], atm, 0);
+    }
+
+    // トレー上のパンから立ち上る湯気
+    for (let i = 0; i < traySteams.length; i++) {
+      const s = traySteams[i];
+      const p = s.age / s.life;
+      const alpha = Math.sin(p * Math.PI) * s.maxA;
+      const sg = ctx.createRadialGradient(s.x, s.y, 1, s.x, s.y, s.r);
+      sg.addColorStop(0, `rgba(255, 254, 250, ${alpha})`);
+      sg.addColorStop(1, 'rgba(255, 254, 250, 0)');
+      ctx.fillStyle = sg;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 12. トレー手前の立体的な縁
+    drawTrayFrontRim(atm);
+
+    // 13. トング先端から広がる白と黄色の同心円音波リング＋放射状の短い衝撃線
+    drawSoundEffects();
+
+    // 14. ステンレストングと影
+    drawTongsAndShadow(atm);
+
+    // 15. 系統A：朝のパン屋の光と空気の移ろいオーバーレイ（明るい色調を引き立てる光演出）
+    if (atm.earlyFreshAlpha > 0.004) {
+      ctx.save();
+      ctx.fillStyle = `rgba(235, 245, 255, ${atm.earlyFreshAlpha})`;
+      ctx.globalCompositeOperation = 'screen';
+      ctx.fillRect(0, 0, LW, LH);
+      ctx.restore();
+    }
+
+    if (atm.sunbeamAlpha > 0.004) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      const beams = [
+        { x0: -80, x1: 380, bx0: 540, bx1: 1180, a: 1.0 },
+        { x0: 290, x1: 640, bx0: 960, bx1: 1460, a: 0.72 }
+      ];
+      beams.forEach(bm => {
+        const bg = ctx.createLinearGradient(0, 0, LW * 0.75, LH);
+        bg.addColorStop(0, `rgba(255, 238, 188, ${atm.sunbeamAlpha * bm.a})`);
+        bg.addColorStop(0.55, `rgba(255, 224, 152, ${atm.sunbeamAlpha * bm.a * 0.56})`);
+        bg.addColorStop(1, 'rgba(255, 210, 128, 0)');
+        ctx.fillStyle = bg;
+        ctx.beginPath();
+        ctx.moveTo(bm.x0, 0);
+        ctx.lineTo(bm.x1, 0);
+        ctx.lineTo(bm.bx1, LH);
+        ctx.lineTo(bm.bx0, LH);
+        ctx.closePath();
+        ctx.fill();
+      });
+      ctx.restore();
+    }
+
+    if (atm.goldenDepth > 0.004) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      const warmG = ctx.createRadialGradient(LW * 0.36, LH * 0.3, 60, LW * 0.5, LH * 0.5, LW * 0.78);
+      const wAlpha = atm.goldenDepth * 0.09 + atm.fullWarmth * 0.04;
+      warmG.addColorStop(0, `rgba(255, 224, 152, ${wAlpha})`);
+      warmG.addColorStop(0.65, `rgba(255, 208, 122, ${wAlpha * 0.52})`);
+      warmG.addColorStop(1, 'rgba(255, 195, 105, 0)');
+      ctx.fillStyle = warmG;
+      ctx.fillRect(0, 0, LW, LH);
+      ctx.restore();
+    }
+
+    if (atm.moteAlpha > 0.01) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      for (let i = 0; i < flourMotes.length; i++) {
+        const m = flourMotes[i];
+        const twinkle = 0.42 + 0.58 * Math.pow(0.5 + 0.5 * Math.sin(elapsedSec * m.speed + m.phase), 2);
+        const a = atm.moteAlpha * twinkle * 0.82;
+        const mg = ctx.createRadialGradient(m.x, m.y, 0, m.x, m.y, m.r * 2.8);
+        mg.addColorStop(0, `rgba(255, 250, 218, ${a})`);
+        mg.addColorStop(0.45, `rgba(255, 226, 146, ${a * 0.58})`);
+        mg.addColorStop(1, 'rgba(255, 214, 124, 0)');
+        ctx.fillStyle = mg;
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, m.r * 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 16. 最後の1個がカゴに入った瞬間に舞う紙吹雪
+    drawConfetti();
+
+    ctx.restore();
+  }
+
+  // --- アニメーションループ起動 ---
+  let lastTime = performance.now();
+  function frame(now) {
+    const dt = clamp((now - lastTime) / 1000, 0.001, 0.05);
+    lastTime = now;
+    updateSimulation(dt);
+    renderScene();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
