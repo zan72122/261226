@@ -820,6 +820,7 @@
 
   let isFinaleTriggered = false;
   window.__c48Hook = { state: () => ({ exited: exitedTotalCount, remaining: bubbles.length, finale: isFinaleTriggered }) }; // Lyria BGM module read-only hook (add-only)
+  window.__gate48 = () => ({ bubbles: bubbles.map(b => ({ x: b.x, y: b.y, r: b.r })), dragActive: drag.active, dragX: drag.lastX, dragY: drag.lastY, exited: exitedTotalCount, finale: isFinaleTriggered }); // gate-check read-only hook (add-only)
   let finaleElapsed = 0;
   let mirrorHighlight = { active: false, x: CENTER_X, y: CENTER_Y, targetX: CENTER_X, targetY: CENTER_Y, alpha: 0 };
 
@@ -2247,6 +2248,83 @@
     ctx2.restore();
   }
 
+
+  // ===== Gate48 overlay (retrospective gate fix, add-only final layer) =====
+  function drawGate48(){
+    ctx.save();
+    roundRectPath(ctx, FILM_X, FILM_Y, FILM_W, FILM_H, FILM_R); ctx.clip();
+    var wg = ctx.createLinearGradient(FILM_X, FILM_Y, FILM_X + FILM_W, FILM_Y + FILM_H);
+    wg.addColorStop(0, 'rgba(80,120,150,0.20)'); wg.addColorStop(1, 'rgba(35,55,75,0.10)');
+    ctx.fillStyle = wg; ctx.fillRect(FILM_X, FILM_Y, FILM_W, FILM_H);
+    for (var i = 0; i < bubbles.length; i++) {
+      var b = bubbles[i]; if (!b) continue;
+      ctx.save(); ctx.translate(b.x, b.y); ctx.scale(1, 0.88);
+      ctx.beginPath(); ctx.arc(0, 0, b.r, 0, 7); ctx.fillStyle = 'rgba(185,225,250,0.22)'; ctx.fill();
+      ctx.lineWidth = 3.4; ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.stroke();
+      ctx.beginPath(); ctx.arc(0, 0, Math.max(2, b.r - 4.5), 0, 7); ctx.lineWidth = 1.8; ctx.strokeStyle = 'rgba(255,175,220,0.6)'; ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(-b.r * 0.35, -b.r * 0.42, b.r * 0.3, b.r * 0.17, -0.6, 0, 7); ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+    // phone camera lens on the left bezel
+    ctx.save();
+    ctx.fillStyle = '#39424e'; ctx.beginPath(); ctx.arc(PHONE_X + 25, CENTER_Y, 12, 0, 7); ctx.fill();
+    ctx.fillStyle = '#69c7f5'; ctx.beginPath(); ctx.arc(PHONE_X + 25, CENTER_Y, 5.5, 0, 7); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.9)'; ctx.beginPath(); ctx.arc(PHONE_X + 22, CENTER_Y - 3, 2.2, 0, 7); ctx.fill();
+    ctx.restore();
+    // peeled protective-film corner lifting off the top-right of the screen
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(FILM_X + FILM_W - 170, FILM_Y + 2);
+    ctx.lineTo(FILM_X + FILM_W - 2, FILM_Y + 2);
+    ctx.lineTo(FILM_X + FILM_W + 58, FILM_Y - 64);
+    ctx.lineTo(FILM_X + FILM_W - 104, FILM_Y - 44);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(205,235,252,0.55)'; ctx.fill();
+    ctx.lineWidth = 2.4; ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(FILM_X + FILM_W + 30, FILM_Y - 40, 10, 5, -0.7, 0, 7); ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fill();
+    ctx.restore();
+    // exited bubbles accumulate as gold stars above the phone
+    for (var k = 0; k < Math.min(exitedTotalCount, 12); k++) {
+      var sx = FILM_X + 30 + k * 54, sy = FILM_Y - 52;
+      ctx.save(); ctx.translate(sx, sy);
+      ctx.beginPath();
+      for (var s2 = 0; s2 < 10; s2++) { var ang = -Math.PI / 2 + s2 * Math.PI / 5, rr = (s2 % 2 === 0) ? 17 : 7.5; ctx.lineTo(Math.cos(ang) * rr, Math.sin(ang) * rr); }
+      ctx.closePath(); ctx.fillStyle = '#ffd94d'; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#e8a91c'; ctx.stroke();
+      ctx.restore();
+    }
+    // finger pressing the bubble + gold chevrons toward the nearest edge while dragging
+    if (drag.active && drag.bubble && bubbles.indexOf(drag.bubble) >= 0) {
+      var bb = drag.bubble;
+      var ex = bb.x < CENTER_X ? FILM_X : FILM_X + FILM_W;
+      ctx.save(); ctx.strokeStyle = 'rgba(255,205,60,0.95)'; ctx.lineWidth = 7; ctx.lineCap = 'round';
+      for (var c2 = 1; c2 <= 3; c2++) {
+        var cxp = bb.x + (ex - bb.x) * c2 / 4.6, dir = ex > bb.x ? 1 : -1;
+        ctx.beginPath(); ctx.moveTo(cxp - dir * 10, bb.y - 16); ctx.lineTo(cxp + dir * 8, bb.y); ctx.lineTo(cxp - dir * 10, bb.y + 16); ctx.stroke();
+      }
+      ctx.restore();
+      var fx = bb.x - (ex > bb.x ? 1 : -1) * (bb.r + 20), fy = bb.y;
+      ctx.save();
+      ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.beginPath(); ctx.ellipse(fx + 5, fy + 9, 30, 24, 0, 0, 7); ctx.fill();
+      ctx.fillStyle = '#f4c491'; ctx.beginPath(); ctx.ellipse(fx, fy, 29, 34, 0, 0, 7); ctx.fill();
+      ctx.lineWidth = 2.5; ctx.strokeStyle = '#d69a5f'; ctx.stroke();
+      ctx.fillStyle = '#ffe9ec'; ctx.beginPath(); ctx.ellipse(fx, fy - 16, 13, 10, 0, 0, 7); ctx.fill();
+      ctx.lineWidth = 1.6; ctx.strokeStyle = '#e5a7ad'; ctx.stroke();
+      ctx.fillStyle = '#5aa2e0'; ctx.fillRect(fx - 24, fy + 24, 48, 26);
+      ctx.fillStyle = '#3d7fc4'; ctx.fillRect(fx - 24, fy + 24, 48, 7);
+      ctx.restore();
+    }
+    // finale: big sparkle on the clean screen
+    if (isFinaleTriggered) {
+      ctx.save(); ctx.translate(CENTER_X, CENTER_Y);
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.beginPath(); ctx.moveTo(0, -95); ctx.quadraticCurveTo(12, -14, 95, 0); ctx.quadraticCurveTo(12, 14, 0, 95); ctx.quadraticCurveTo(-12, 14, -95, 0); ctx.quadraticCurveTo(-12, -14, 0, -95); ctx.fill();
+      ctx.fillStyle = 'rgba(160,220,255,0.85)';
+      ctx.beginPath(); ctx.moveTo(120, -70); ctx.quadraticCurveTo(128, -48, 150, -42); ctx.quadraticCurveTo(128, -34, 120, -12); ctx.quadraticCurveTo(112, -34, 90, -42); ctx.quadraticCurveTo(112, -48, 120, -70); ctx.fill();
+      ctx.restore();
+    }
+  }
+
   function renderScene() {
     const dpr = currentDpr || 1;
     const vw = canvas.width / dpr;
@@ -2549,6 +2627,7 @@
     }
     ctx.restore();
 
+    drawGate48();
     ctx.restore();
   }
 
