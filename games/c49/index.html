@@ -2052,8 +2052,146 @@
     requestAnimationFrame(loop);
   }
 
+  window.__c49Hook = { state: () => ({ slides: slideCount, u: dogezaU, sliding: isSliding, sunset: getSunsetFactor() }) };
   requestAnimationFrame(loop);
 })();
+</script>
+<script>
+// Lyria BGM add-only module for 261226-c49 (sliding dogeza). Design: design.md (Carbon)
+// Own AudioContext; the game has no existing audio. Reads state via window.__c49Hook only.
+(function(){
+  var LOOP_START=1.200, LOOP_END=89.200, XFADE=2.500, PERIOD=(LOOP_END-LOOP_START)-XFADE; // 85.500
+  var BASE=0.28;
+  var SCENE={ open:{mult:1.00, ramp:1.80}, mid:{mult:1.08, ramp:1.20}, late:{mult:1.14, ramp:1.50}, fin:{mult:0.92, ramp:2.20} };
+  var ctx=null, buffer=null, lpFilter=null, shelf=null, baseGain=null, sceneGain=null, slideGain=null, sunsetGain=null, lifeGain=null;
+  var started=false, schedTimer=null, pollTimer=null, nextWhen=0, suspendTimer=null;
+  var curKey='', curSliding=null, prevSlides=-1;
+  function curve(asc){ var a=new Float32Array(128); for(var i=0;i<128;i++){ var t=i/127; a[i]=asc?Math.sin(t*Math.PI/2):Math.cos(t*Math.PI/2);} return a; }
+  var CURVE_IN=curve(true), CURVE_OUT=curve(false);
+  var QUAD_IN=(function(){ var a=new Float32Array(128); for(var i=0;i<128;i++){ var t=i/127; a[i]=t*t; } return a; })();
+  function readState(){ try{ var h=window.__c49Hook; return h&&h.state?h.state():null; }catch(e){ return null; } }
+  function keyOf(s){
+    if(!s) return 'open';
+    if(s.slides>=6) return 'fin';
+    if(s.slides===5) return 'late';
+    if(s.slides>=3) return 'mid';
+    return 'open';
+  }
+  function makeSlot(when){
+    var src=ctx.createBufferSource(); src.buffer=buffer;
+    var g=ctx.createGain(); g.gain.value=0;
+    src.connect(g); g.connect(lpFilter);
+    src.start(when, LOOP_START, (LOOP_END-LOOP_START)+XFADE);
+    g.gain.setValueCurveAtTime(CURVE_IN, when, XFADE);
+    g.gain.setValueAtTime(1, when+PERIOD);
+    g.gain.setValueCurveAtTime(CURVE_OUT, when+PERIOD, XFADE);
+  }
+  function schedule(){
+    var first=ctx.currentTime+0.05+0.120;
+    makeSlot(first); nextWhen=first+PERIOD;
+    if(schedTimer) clearInterval(schedTimer);
+    schedTimer=setInterval(function(){
+      if(!ctx||ctx.state!=='running') return;
+      if(ctx.currentTime>=nextWhen-1.0){ makeSlot(nextWhen); nextWhen+=PERIOD; }
+    },200);
+  }
+  function setScene(key, rampOverride){
+    var sc=SCENE[key]; if(!sc||!sceneGain) return;
+    var t=ctx.currentTime;
+    sceneGain.gain.cancelScheduledValues(t);
+    sceneGain.gain.setValueAtTime(sceneGain.gain.value, t);
+    sceneGain.gain.linearRampToValueAtTime(sc.mult, t+Math.max(0.01, rampOverride||sc.ramp));
+  }
+  function poll(){
+    var s=readState(); if(!s||!ctx) return;
+    var k=keyOf(s);
+    if(k!==curKey){
+      var reset = (prevSlides>=6 && (s.slides||0)===0 && k==='open');
+      setScene(k, reset?0.800:null);
+      curKey=k;
+    }
+    prevSlides=s.slides||0;
+    var sl=!!s.sliding;
+    if(sl!==curSliding){
+      curSliding=sl;
+      var t=ctx.currentTime;
+      slideGain.gain.cancelScheduledValues(t);
+      slideGain.gain.setValueAtTime(slideGain.gain.value, t);
+      slideGain.gain.linearRampToValueAtTime(sl?1.15:1.00, t+(sl?0.180:0.650));
+    }
+    var sv=Math.max(0, Math.min(1, s.sunset||0));
+    var tt=ctx.currentTime;
+    lpFilter.frequency.setTargetAtTime(18000*Math.pow(3800/18000, sv), tt, 0.120);
+    shelf.gain.setTargetAtTime(2.0*sv, tt, 0.120);
+    sunsetGain.gain.setTargetAtTime(1.00-0.06*sv, tt, 0.120);
+  }
+  function fetchWithRetry(url, attempt){
+    var ctrl=new AbortController(); var to=setTimeout(function(){ctrl.abort();},8000);
+    return fetch(url,{signal:ctrl.signal}).then(function(r){
+      clearTimeout(to);
+      if(!r.ok){ var e=new Error('http '+r.status); e.noRetry=(r.status===403||r.status===404||r.status===410); throw e; }
+      return r.arrayBuffer();
+    }).catch(function(e){
+      clearTimeout(to);
+      if(e.noRetry || attempt>=3) throw e;
+      var delays=[1000,2500,6000];
+      return new Promise(function(res){ setTimeout(res, delays[attempt]); }).then(function(){ return fetchWithRetry(url, attempt+1); });
+    });
+  }
+  function start(){
+    if(started) return; started=true;
+    try{
+      var AC=window.AudioContext||window.webkitAudioContext; if(!AC) return;
+      ctx=new AC();
+      if(ctx.state==='suspended') ctx.resume();
+      lpFilter=ctx.createBiquadFilter(); lpFilter.type='lowpass'; lpFilter.frequency.value=18000; lpFilter.Q.value=0.707;
+      shelf=ctx.createBiquadFilter(); shelf.type='lowshelf'; shelf.frequency.value=280; shelf.gain.value=0;
+      baseGain=ctx.createGain(); baseGain.gain.value=BASE;
+      sceneGain=ctx.createGain(); sceneGain.gain.value=SCENE.open.mult;
+      slideGain=ctx.createGain(); slideGain.gain.value=1;
+      sunsetGain=ctx.createGain(); sunsetGain.gain.value=1;
+      lifeGain=ctx.createGain(); lifeGain.gain.value=0;
+      lpFilter.connect(shelf); shelf.connect(baseGain); baseGain.connect(sceneGain); sceneGain.connect(slideGain); slideGain.connect(sunsetGain); sunsetGain.connect(lifeGain); lifeGain.connect(ctx.destination);
+      lifeGain.gain.setValueCurveAtTime(QUAD_IN, ctx.currentTime+0.120, 1.800);
+      fetchWithRetry('bgm_main.mp3',0).then(function(ab){ return ctx.decodeAudioData(ab); }).then(function(buf){
+        buffer=buf; schedule(); pollTimer=setInterval(poll,100); poll();
+        window.__lyriaBgm={playing:true,ctx:ctx,duration:buf.duration};
+      }).catch(function(e){ console.warn('lyria bgm unavailable', e); window.__lyriaBgm={playing:false,error:String(e)}; });
+    }catch(e){ window.__lyriaBgm={playing:false,error:String(e)}; }
+  }
+  document.addEventListener('pointerdown', start);
+  document.addEventListener('touchstart', start);
+  document.addEventListener('keydown', start);
+  document.addEventListener('visibilitychange', function(){
+    if(!ctx||!lifeGain) return;
+    if(document.hidden){
+      lifeGain.gain.cancelScheduledValues(ctx.currentTime);
+      lifeGain.gain.setValueAtTime(lifeGain.gain.value, ctx.currentTime);
+      lifeGain.gain.linearRampToValueAtTime(0, ctx.currentTime+0.150);
+      suspendTimer=setTimeout(function(){ if(document.hidden&&ctx){ ctx.suspend(); if(schedTimer){clearInterval(schedTimer); schedTimer=null;} } },160);
+    } else if(started && buffer){
+      if(suspendTimer){ clearTimeout(suspendTimer); suspendTimer=null; }
+      ctx.resume();
+      setTimeout(function(){
+        if(!ctx||document.hidden) return;
+        if(!schedTimer) scheduleResume();
+        lifeGain.gain.cancelScheduledValues(ctx.currentTime);
+        lifeGain.gain.setValueAtTime(lifeGain.gain.value, ctx.currentTime);
+        lifeGain.gain.linearRampToValueAtTime(1, ctx.currentTime+0.600);
+      },80);
+    }
+  });
+  function scheduleResume(){
+    // After suspend, already-scheduled slots may be stale; restart the loop from now.
+    nextWhen=ctx.currentTime+0.05;
+    makeSlot(nextWhen); nextWhen+=PERIOD;
+    schedTimer=setInterval(function(){
+      if(!ctx||ctx.state!=='running') return;
+      if(ctx.currentTime>=nextWhen-1.0){ makeSlot(nextWhen); nextWhen+=PERIOD; }
+    },200);
+  }
+})();
+
 </script>
 </body>
 </html>
