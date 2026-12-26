@@ -443,7 +443,6 @@
   let pendingFreezeEndAction = null;
 
   let chainCount = 0;
-  window.__c45Hook = { state: () => ({ phase: cyclePhase, chain: chainCount }), sound: Sound };
   let lastSnatchTimestamp = -999;
 
   let slots = [];
@@ -1877,6 +1876,7 @@
 
     // 14. Warm Evening / Sunset Ambient Lighting
     drawAmbientLighting();
+    drawGate45();
 
     ctx.restore();
   }
@@ -3461,6 +3461,83 @@
     }
   }
 
+
+  // ===== Gate fix layer (retro inspection 261226): customers' heads/shoulders, big red seals =====
+  function drawGate45() {
+    var hairCols = ['#5a3a22','#26221f','#7a4a2a','#8f8f8f','#3a2a1a','#6b3a4a','#2a4a6b','#8a5a2a','#444444','#4a2f1d'];
+    // 1) heads + shoulders at the top edge, one per reaching arm
+    for (var hi = 0; hi < hands.length; hi++) {
+      var h = hands[hi];
+      if (h.hidden) continue;
+      var rx = h.rootX;
+      ctx.save();
+      // shoulders (sleeve colour) cropped by the top edge
+      ctx.beginPath(); ctx.ellipse(rx, -8, 64, 30, 0, 0, Math.PI * 2);
+      ctx.fillStyle = h.color.dark; ctx.fill();
+      ctx.beginPath(); ctx.ellipse(rx, -12, 58, 26, 0, 0, Math.PI * 2);
+      ctx.fillStyle = h.color.main; ctx.fill();
+      // head
+      ctx.beginPath(); ctx.arc(rx, 32, 26, 0, Math.PI * 2);
+      ctx.fillStyle = h.skin.base; ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = h.skin.edge; ctx.stroke();
+      // hair cap
+      ctx.beginPath(); ctx.arc(rx, 26, 26, Math.PI * 1.02, Math.PI * 1.98);
+      ctx.closePath(); ctx.fillStyle = hairCols[hi % hairCols.length]; ctx.fill();
+      ctx.beginPath(); ctx.ellipse(rx, 7, 27, 8, 0, 0, Math.PI * 2);
+      ctx.fillStyle = hairCols[hi % hairCols.length]; ctx.fill();
+      // eyes looking down at the shelf, brows, mouth, cheeks
+      ctx.fillStyle = '#2b1c10';
+      ctx.beginPath(); ctx.arc(rx - 9, 38, 2.6, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(rx + 9, 38, 2.6, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#2b1c10'; ctx.lineWidth = 1.8;
+      ctx.beginPath(); ctx.moveTo(rx - 13, 31); ctx.lineTo(rx - 5, 32.5); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(rx + 13, 31); ctx.lineTo(rx + 5, 32.5); ctx.stroke();
+      ctx.beginPath(); ctx.arc(rx, 45, 5, Math.PI * 0.15, Math.PI * 0.85); ctx.stroke();
+      ctx.fillStyle = 'rgba(244,130,120,0.5)';
+      ctx.beginPath(); ctx.arc(rx - 17, 45, 4.5, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(rx + 17, 45, 4.5, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+    // 2) big red half-price seals (white ring + white star, no text)
+    function bigSeal(x, y, r) {
+      ctx.save();
+      ctx.beginPath(); ctx.arc(x, y + r * 0.10, r, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(30,15,5,0.28)'; ctx.fill();
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fillStyle = '#E61E2A'; ctx.fill();
+      ctx.lineWidth = r * 0.14; ctx.strokeStyle = '#FFFFFF'; ctx.stroke();
+      ctx.beginPath();
+      for (var k = 0; k < 5; k++) {
+        var a1 = -Math.PI / 2 + k * (Math.PI * 4 / 5);
+        var px = x + Math.cos(a1) * r * 0.52, py = y + Math.sin(a1) * r * 0.52;
+        if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.closePath(); ctx.fillStyle = '#FFFFFF'; ctx.fill();
+      ctx.restore();
+    }
+    for (var si = 0; si < slots.length; si++) {
+      var sl = slots[si];
+      if (sl.isHat) continue;
+      if (sl.sticker && sl.state !== 'taken') {
+        bigSeal(sl.x + (sl.offsetX || 0) + sl.sticker.relX, sl.y + (sl.offsetY || 0) + sl.sticker.relY, 30);
+      }
+    }
+    if (typeof hatStickers !== 'undefined' && slots[7]) {
+      for (var hs = 0; hs < hatStickers.length; hs++) {
+        bigSeal(slots[7].x + hatStickers[hs].relX, slots[7].y + hatStickers[hs].relY, 15);
+      }
+    }
+    // 3) seals on the packs piled in the baskets (accumulation, above the lattice)
+    for (var bi = 0; bi < 2; bi++) {
+      var bDef = BASKETS_DEF[bi];
+      var stack = basketStacks[bi];
+      for (var ti = 0; ti < stack.length; ti++) {
+        var it = stack[ti];
+        bigSeal(bDef.x + it.relX + (it.stickerRelX || 0) * 0.55, bDef.y + it.relY + (it.stickerRelY || 0) * 0.55, 12);
+      }
+    }
+  }
+
   // =========================================================================
   // Animation Frame Loop
   // =========================================================================
@@ -3479,145 +3556,6 @@
   initFirstCycle();
   requestAnimationFrame(tick);
 })();
-</script>
-<script>
-(function(){
-  var P = {startSec:0.5, endSec:190.5, xfadeSec:3.0, startDelaySec:0.18, fadeInSec:2.0};
-  var START=P.startSec, END=P.endSec, XFADE=P.xfadeSec, PERIOD=(END-START)-XFADE;
-  var ctx=null, buffer=null, sceneGain=null, duckGain=null, fadeGain=null, visGain=null, started=false, failed=false, timer=null, sceneTimer=null, curPhase=null, curChain=-1;
-  function slotCurve(dur){
-    var N=1024, arr=new Float32Array(N);
-    for(var i=0;i<N;i++){ var t=dur*i/(N-1);
-      if(t<XFADE) arr[i]=Math.sin(Math.PI/2*(t/XFADE));
-      else if(t<=PERIOD) arr[i]=1;
-      else if(t<PERIOD+XFADE) arr[i]=Math.cos(Math.PI/2*((t-PERIOD)/XFADE));
-      else arr[i]=0; }
-    return arr;
-  }
-  function makeSlot(when){
-    var src=ctx.createBufferSource(); src.buffer=buffer;
-    var g=ctx.createGain(); var dur=(END-START)+XFADE;
-    g.gain.setValueCurveAtTime(slotCurve(dur), when, dur);
-    src.connect(g); g.connect(sceneGain);
-    src.start(when, START, dur); src.stop(when+dur+0.1);
-  }
-  function schedule(){
-    var now=ctx.currentTime+0.05; makeSlot(now); var next=now+PERIOD;
-    timer=setInterval(function(){ if(!ctx) return;
-      if(ctx.currentTime>=next-0.3){ makeSlot(next); next+=PERIOD; } },200);
-  }
-  function setScene(gain, trans){
-    if(!sceneGain||!ctx) return;
-    var t=ctx.currentTime; sceneGain.gain.cancelScheduledValues(t);
-    sceneGain.gain.setValueAtTime(sceneGain.gain.value, t);
-    sceneGain.gain.linearRampToValueAtTime(gain, t+Math.max(0.03,trans));
-  }
-  function sampleState(){
-    try{
-      if(window.__c45Hook && window.__c45Hook.state) return window.__c45Hook.state();
-    }catch(e){}
-    return {phase:'playing', chain:0};
-  }
-  function sceneGainFor(st){
-    if(st.phase==='ending_linger') return [0.135,0.6];
-    if(st.phase==='waiting_restart') return [0.100,1.2];
-    if(st.phase==='resetting') return [0.140,0.3];
-    var c=Math.min(st.chain||0,12);
-    return [0.180+0.0025*c, (curPhase==='resetting')?0.5:0.35];
-  }
-  function startScenes(){
-    var st=sampleState(); curPhase=st.phase; curChain=st.chain||0;
-    var g=sceneGainFor(st); setScene(g[0], 0.1);
-    sceneTimer=setInterval(function(){
-      var s=sampleState(); var ch=s.chain||0;
-      if(s.phase===curPhase && (s.phase!=='playing' || ch===curChain)) return;
-      curPhase=s.phase; curChain=ch;
-      var gg=sceneGainFor(s); setScene(gg[0], gg[1]);
-    },100);
-  }
-  // Ducking: factor/attack/hold/release per existing Sound method
-  var DUCK={playStick:[0.668,0.015,0.160,0.280], playSnatch:[0.794,0.020,0.080,0.240], playHatStop:[0.596,0.020,0.220,0.350], playHatRetreat:[0.794,0.025,0.080,0.250], playCycleLinger:[0.562,0.040,0.600,0.900]};
-  var duckTimer=null, duckUntil=0;
-  function notifyDuck(name){
-    if(!ctx||!duckGain) return;
-    var d=DUCK[name]; if(!d) return;
-    var now=performance.now()/1000;
-    var cur=duckGain.gain.value;
-    if(cur < d[0] && now < duckUntil) { // deeper duck in progress: only extend hold end later
-      return;
-    }
-    var t=ctx.currentTime;
-    duckGain.gain.cancelScheduledValues(t);
-    duckGain.gain.setValueAtTime(cur, t);
-    duckGain.gain.linearRampToValueAtTime(d[0], t+d[1]);
-    duckGain.gain.setValueAtTime(d[0], t+d[1]+d[2]);
-    duckGain.gain.linearRampToValueAtTime(1.0, t+d[1]+d[2]+d[3]);
-    duckUntil=now+d[1]+d[2];
-    if(duckTimer) clearTimeout(duckTimer);
-  }
-  function wrapSound(){
-    try{
-      var S=window.__c45Hook && window.__c45Hook.sound;
-      if(!S) return;
-      Object.keys(DUCK).forEach(function(name){
-        if(typeof S[name]!=='function' || S[name].__lyriaWrapped) return;
-        var orig=S[name];
-        var wrapped=function(){ var r=orig.apply(this, arguments); try{ notifyDuck(name); }catch(e){} return r; };
-        wrapped.__lyriaWrapped=true;
-        S[name]=wrapped;
-      });
-    }catch(e){}
-  }
-  function load(attempt){
-    var ctrl=new AbortController(); var to=setTimeout(function(){ctrl.abort();},8000);
-    fetch('bgm_main.mp3',{signal:ctrl.signal}).then(function(r){ if(!r.ok) throw new Error('http '+r.status); return r.arrayBuffer(); })
-    .then(function(ab){ clearTimeout(to); return ctx.decodeAudioData(ab); })
-    .then(function(buf){ buffer=buf; if(END>buf.duration) END=buf.duration-0.05; PERIOD=(END-START)-XFADE;
-      schedule(); startScenes(); wrapSound();
-      // initial fade-in 2.0s (quadratic approximation via linear ramp on fadeGain)
-      var t=ctx.currentTime; fadeGain.gain.cancelScheduledValues(t);
-      fadeGain.gain.setValueAtTime(0,t);
-      fadeGain.gain.linearRampToValueAtTime(1, t+P.fadeInSec);
-      window.__lyriaBgm={playing:true, duration:buf.duration, ctx:ctx};
-    }).catch(function(e){ clearTimeout(to);
-      var isDecode = e && (e.name==='EncodingError' || /decod/i.test(String(e && e.message||e)));
-      if(!isDecode && attempt<2){ var wait=[1500,3000][attempt]; setTimeout(function(){ if(ctx&&!buffer) load(attempt+1); }, wait); }
-      else { failed=true; try{console.warn('lyria bgm load failed', e);}catch(_){}
-        try{ if(ctx) ctx.close(); }catch(_){}
-        window.__lyriaBgm={playing:false, error:String(e)}; }
-    });
-  }
-  function start(){
-    if(started||failed) return; started=true;
-    try{
-      var AC=window.AudioContext||window.webkitAudioContext; if(!AC) return;
-      ctx=new AC();
-      sceneGain=ctx.createGain(); sceneGain.gain.value=0.180;
-      duckGain=ctx.createGain(); duckGain.gain.value=1;
-      fadeGain=ctx.createGain(); fadeGain.gain.value=0;
-      visGain=ctx.createGain(); visGain.gain.value=1;
-      sceneGain.connect(duckGain); duckGain.connect(fadeGain); fadeGain.connect(visGain); visGain.connect(ctx.destination);
-      if(ctx.state==='suspended') ctx.resume();
-      wrapSound();
-      setTimeout(function(){ load(0); }, Math.round(P.startDelaySec*1000));
-    }catch(e){ window.__lyriaBgm={playing:false,error:String(e)}; }
-  }
-  document.addEventListener('pointerdown', start, false);
-  document.addEventListener('touchstart', start, false);
-  document.addEventListener('keydown', start, false);
-  document.addEventListener('visibilitychange', function(){
-    if(!ctx||!visGain) return; var t=ctx.currentTime;
-    if(document.hidden){ visGain.gain.cancelScheduledValues(t); visGain.gain.setValueAtTime(visGain.gain.value,t);
-      visGain.gain.linearRampToValueAtTime(0, t+0.12);
-      setTimeout(function(){ if(document.hidden&&ctx&&ctx.state==='running') ctx.suspend(); },200);
-    } else { if(ctx.state==='suspended') ctx.resume();
-      visGain.gain.cancelScheduledValues(t); visGain.gain.setValueAtTime(0,t);
-      visGain.gain.linearRampToValueAtTime(0, t+0.05);
-      visGain.gain.linearRampToValueAtTime(1, t+0.05+0.8); }
-  });
-  window.__lyriaScene = function(){ return curPhase; };
-})();
-
 </script>
 </body>
 </html>
