@@ -3152,6 +3152,131 @@
   }
 
   // --- メインレンダリング ---
+
+  // ===== Gate layer (retro-check fix): basket, chute and tong-clack readability =====
+  let gateTap = { x: -999, y: -999, t: -99 };
+  canvas.addEventListener('pointerdown', e => {
+    const r = canvas.getBoundingClientRect();
+    gateTap = { x: (e.clientX - r.left) * (LW / r.width), y: (e.clientY - r.top) * (LH / r.height), t: elapsedSec };
+  });
+  function drawGate50() {
+    ctx.save();
+    // chute between tray back mouth and basket: slope + gold chevrons pointing into the basket
+    ctx.fillStyle = 'rgba(120,72,30,0.35)';
+    ctx.beginPath();
+    ctx.moveTo(TRAY.x + 60, TRAY.y + 6); ctx.lineTo(TRAY.right - 60, TRAY.y + 6);
+    ctx.lineTo(TRAY.right - 120, BASKET.bottom - 6); ctx.lineTo(TRAY.x + 120, BASKET.bottom - 6);
+    ctx.closePath(); ctx.fill();
+    const pulse = 0.6 + 0.4 * Math.sin(elapsedSec * 3.2);
+    ctx.strokeStyle = `rgba(250,180,30,${0.75 * pulse})`;
+    ctx.lineWidth = 9; ctx.lineCap = 'round';
+    for (const cxp of [420, 683, 946]) {
+      for (let k = 0; k < 2; k++) {
+        const yy = 372 - k * 26;
+        ctx.beginPath(); ctx.moveTo(cxp - 26, yy); ctx.lineTo(cxp, yy - 20); ctx.lineTo(cxp + 26, yy); ctx.stroke();
+      }
+    }
+    // basket frame: woven rim so the gingham area reads as a basket with a cloth lining
+    ctx.strokeStyle = '#a5712e'; ctx.lineWidth = 16;
+    ctx.beginPath(); ctx.roundRect(BASKET.x + 4, BASKET.y + 4, BASKET.w - 8, BASKET.h - 8, 18); ctx.stroke();
+    ctx.strokeStyle = 'rgba(90,55,18,0.55)'; ctx.lineWidth = 3;
+    for (let x = BASKET.x + 30; x < BASKET.right - 10; x += 34) {
+      ctx.beginPath(); ctx.moveTo(x, BASKET.y + 8); ctx.lineTo(x, BASKET.y + 22); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x, BASKET.bottom - 22); ctx.lineTo(x, BASKET.bottom - 8); ctx.stroke();
+    }
+    // front woven band (lower part of the basket)
+    const bandY = BASKET.bottom - 52;
+    ctx.fillStyle = '#b57e36';
+    ctx.beginPath(); ctx.roundRect(BASKET.x + 6, bandY, BASKET.w - 12, 46, 12); ctx.fill();
+    ctx.fillStyle = 'rgba(255,230,170,0.5)';
+    for (let x = BASKET.x + 26; x < BASKET.right - 16; x += 44) {
+      ctx.beginPath(); ctx.ellipse(x, bandY + 23, 7, 17, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(80,45,10,0.45)';
+    ctx.fillRect(BASKET.x + 8, bandY + 20, BASKET.w - 16, 4);
+    // landed breads redrawn large and clear in their slots
+    for (let i = 0; i < basketLandedCount; i++) {
+      const col = i % BASKET.cols, row = Math.floor(i / BASKET.cols);
+      if (row >= BASKET.rows) break;
+      const cxp = SLOT_START_X + col * SLOT_STEP_X;
+      const cyp = SLOT_ROW_YS[row] - 6;
+      ctx.fillStyle = 'rgba(90,50,15,0.35)';
+      ctx.beginPath(); ctx.ellipse(cxp, cyp + 16, 46, 14, 0, 0, Math.PI * 2); ctx.fill();
+      const bg = ctx.createRadialGradient(cxp - 12, cyp - 12, 6, cxp, cyp, 52);
+      bg.addColorStop(0, '#f4bc6a'); bg.addColorStop(1, '#cf7f27');
+      ctx.fillStyle = bg;
+      ctx.beginPath(); ctx.ellipse(cxp, cyp, 47, 31, 0, 0, Math.PI * 2); ctx.fill();
+      const kind = i % 4;
+      ctx.strokeStyle = 'rgba(146,84,20,0.85)'; ctx.lineWidth = 3.4;
+      if (kind === 0) {
+        ctx.beginPath(); ctx.moveTo(cxp - 20, cyp); ctx.lineTo(cxp + 20, cyp); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(cxp, cyp - 13); ctx.lineTo(cxp, cyp + 13); ctx.stroke();
+      } else if (kind === 1) {
+        for (const off of [-18, 0, 18]) {
+          ctx.beginPath(); ctx.moveTo(cxp + off - 9, cyp - 12); ctx.lineTo(cxp + off + 9, cyp + 12); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(cxp + off - 9, cyp + 12); ctx.lineTo(cxp + off + 9, cyp - 12); ctx.stroke();
+        }
+      } else if (kind === 2) {
+        for (const off of [-16, 0, 16]) {
+          ctx.beginPath(); ctx.moveTo(cxp + off - 8, cyp - 9); ctx.quadraticCurveTo(cxp + off, cyp - 3, cxp + off + 8, cyp - 9); ctx.stroke();
+        }
+      } else {
+        ctx.fillStyle = '#f7e3c2';
+        ctx.beginPath(); ctx.ellipse(cxp, cyp, 13, 9, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#8a5a20';
+        for (const [dx, dy] of [[-24, -8], [-6, 10], [14, -12], [26, 6], [2, -16]]) {
+          ctx.beginPath(); ctx.arc(cxp + dx, cyp + dy, 2.2, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+      ctx.fillStyle = 'rgba(255,240,200,0.75)';
+      ctx.beginPath(); ctx.ellipse(cxp - 15, cyp - 13, 15, 7, -0.4, 0, Math.PI * 2); ctx.fill();
+    }
+    // tong clack: bold expanding rings + radiating ticks at the last tap point
+    const age = elapsedSec - gateTap.t;
+    if (age >= 0 && age < 0.9 && gateTap.x > -100) {
+      const p1 = age / 0.9;
+      for (let k = 0; k < 3; k++) {
+        const rr = 26 + p1 * 150 + k * 34;
+        const a = (1 - p1) * (0.9 - k * 0.22);
+        if (a <= 0) continue;
+        ctx.strokeStyle = k % 2 ? `rgba(250,190,40,${a})` : `rgba(255,255,255,${a})`;
+        ctx.lineWidth = 6 - k;
+        ctx.beginPath(); ctx.arc(gateTap.x, gateTap.y, rr, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.strokeStyle = `rgba(250,150,30,${(1 - p1) * 0.95})`; ctx.lineWidth = 6;
+      for (let k = 0; k < 8; k++) {
+        const an = k * Math.PI / 4 + 0.4;
+        const r0 = 34 + p1 * 60, r1 = r0 + 26;
+        ctx.beginPath();
+        ctx.moveTo(gateTap.x + Math.cos(an) * r0, gateTap.y + Math.sin(an) * r0);
+        ctx.lineTo(gateTap.x + Math.cos(an) * r1, gateTap.y + Math.sin(an) * r1);
+        ctx.stroke();
+      }
+    }
+    // surprise marks + motion arcs on breads that are fleeing
+    for (const b of breads) {
+      if (b.state !== 'tray') continue;
+      const sp = Math.hypot(b.vx || 0, b.vy || 0);
+      if (sp < 60) continue;
+      const ux = (b.vx || 0) / sp, uy = (b.vy || 0) / sp;
+      ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.lineWidth = 4;
+      for (const s of [-1, 0, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(b.x - ux * 44 - uy * s * 16, b.y - uy * 44 + ux * s * 16);
+        ctx.lineTo(b.x - ux * 66 - uy * s * 20, b.y - uy * 66 + ux * s * 20);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(230,80,40,0.95)'; ctx.lineWidth = 4.4;
+      for (const s of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(b.x + s * 13, b.y - b.d * 0.62);
+        ctx.lineTo(b.x + s * 19, b.y - b.d * 0.62 - 17);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
   function renderScene() {
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -3361,6 +3486,9 @@
 
     // 16. 最後の1個がカゴに入った瞬間に舞う紙吹雪
     drawConfetti();
+
+    // 17. ゲート層（遡及点検の直し）
+    drawGate50();
 
     ctx.restore();
   }
