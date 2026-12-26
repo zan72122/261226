@@ -819,6 +819,7 @@
   let mergeComboTimer = 0;
 
   let isFinaleTriggered = false;
+  window.__c48Hook = { state: () => ({ exited: exitedTotalCount, remaining: bubbles.length, finale: isFinaleTriggered }) }; // Lyria BGM module read-only hook (add-only)
   let finaleElapsed = 0;
   let mirrorHighlight = { active: false, x: CENTER_X, y: CENTER_Y, targetX: CENTER_X, targetY: CENTER_Y, alpha: 0 };
 
@@ -2567,6 +2568,119 @@
   }
 
   requestAnimationFrame(tick);
+})();
+</script>
+<script>
+// Lyria BGM add-only module for 261226-c48 (bubble push-out). Design: design.md (Carbon)
+// Own AudioContext; does not touch the game's existing ProceduralAudio.
+(function(){
+  var LOOP_START=4.000, LOOP_END=166.000, XFADE=6.000, PERIOD=(LOOP_END-LOOP_START)-XFADE; // 156.000
+  var BASE=0.140;
+  var SCENE={ open:{mult:1.00, ramp:1.80}, mid:{mult:1.15, ramp:1.50}, last:{mult:0.85, ramp:1.20}, fin:{mult:0.60, ramp:2.20} };
+  var DUCK_TO=0.45, DUCK_ATK=0.035, DUCK_HOLD=0.180, DUCK_REL=0.650;
+  var ctx=null, buffer=null, baseGain=null, sceneGain=null, duckGain=null, started=false, schedTimer=null, pollTimer=null, nextWhen=0, suspendTimer=null;
+  var prevExited=-1, curKey='', candKey='', candCount=0;
+  function curve(asc){ var a=new Float32Array(128); for(var i=0;i<128;i++){ var t=i/127; a[i]=asc?Math.sin(t*Math.PI/2):Math.cos(t*Math.PI/2);} return a; }
+  var CURVE_IN=curve(true), CURVE_OUT=curve(false);
+  function readState(){ try{ var h=window.__c48Hook; return h&&h.state?h.state():null; }catch(e){ return null; } }
+  function keyOf(s){
+    if(!s) return 'open';
+    if(s.finale) return 'fin';
+    if(s.remaining===1) return 'last';
+    if(s.remaining===2||s.remaining===3) return 'mid';
+    return 'open'; // remaining>=4, and fallback for remaining===0 && !finale
+  }
+  function makeSlot(when){
+    var src=ctx.createBufferSource(); src.buffer=buffer;
+    var g=ctx.createGain(); g.gain.value=0;
+    src.connect(g); g.connect(baseGain);
+    src.start(when, LOOP_START, (LOOP_END-LOOP_START)+XFADE);
+    g.gain.setValueCurveAtTime(CURVE_IN, when, XFADE);
+    g.gain.setValueAtTime(1, when+PERIOD);
+    g.gain.setValueCurveAtTime(CURVE_OUT, when+PERIOD, XFADE);
+  }
+  function schedule(){
+    var first=ctx.currentTime+0.05+0.350;
+    makeSlot(first); nextWhen=first+PERIOD;
+    schedTimer=setInterval(function(){
+      if(!ctx||ctx.state!=='running') return;
+      if(ctx.currentTime>=nextWhen-1.0){ makeSlot(nextWhen); nextWhen+=PERIOD; }
+    },200);
+  }
+  function setScene(key){
+    var sc=SCENE[key]; if(!sc||!sceneGain) return;
+    var t=ctx.currentTime;
+    sceneGain.gain.cancelScheduledValues(t);
+    sceneGain.gain.setValueAtTime(sceneGain.gain.value, t);
+    sceneGain.gain.linearRampToValueAtTime(sc.mult, t+Math.max(0.01,sc.ramp));
+  }
+  function duck(){
+    if(!duckGain) return;
+    var t=ctx.currentTime, g=duckGain.gain;
+    g.cancelScheduledValues(t); g.setValueAtTime(g.value, t);
+    g.linearRampToValueAtTime(DUCK_TO, t+DUCK_ATK);
+    g.setValueAtTime(DUCK_TO, t+DUCK_ATK+DUCK_HOLD);
+    g.linearRampToValueAtTime(1, t+DUCK_ATK+DUCK_HOLD+DUCK_REL);
+  }
+  function poll(){
+    var s=readState(); if(!s||!ctx) return;
+    if(prevExited<0){ prevExited=s.exited||0; curKey=keyOf(s); candKey=curKey; candCount=0; setScene(curKey); return; }
+    if((s.exited||0)>prevExited) duck();
+    prevExited=s.exited||0;
+    var k=keyOf(s);
+    if(k==='fin'){ if(curKey!=='fin'){ curKey='fin'; candKey='fin'; candCount=0; setScene('fin'); } return; }
+    if(k===curKey){ candKey=k; candCount=0; return; }
+    if(k===candKey){ candCount++; } else { candKey=k; candCount=1; }
+    if(candCount>=3){ curKey=k; candCount=0; setScene(k); }
+  }
+  function fetchWithRetry(url, attempt){
+    var ctrl=new AbortController(); var to=setTimeout(function(){ctrl.abort();},8000);
+    return fetch(url,{signal:ctrl.signal}).then(function(r){
+      clearTimeout(to);
+      if(!r.ok){ var e=new Error('http '+r.status); e.noRetry=(r.status===403||r.status===404); throw e; }
+      return r.arrayBuffer();
+    }).catch(function(e){
+      clearTimeout(to);
+      if(e.noRetry || attempt>=3) throw e;
+      var delays=[1500,3000,6000];
+      return new Promise(function(res){ setTimeout(res, delays[attempt]); }).then(function(){ return fetchWithRetry(url, attempt+1); });
+    });
+  }
+  function start(){
+    if(started) return; started=true;
+    try{
+      var AC=window.AudioContext||window.webkitAudioContext; if(!AC) return;
+      ctx=new AC();
+      baseGain=ctx.createGain(); baseGain.gain.value=0;
+      sceneGain=ctx.createGain(); sceneGain.gain.value=SCENE.open.mult;
+      duckGain=ctx.createGain(); duckGain.gain.value=1;
+      baseGain.connect(sceneGain); sceneGain.connect(duckGain); duckGain.connect(ctx.destination);
+      baseGain.gain.linearRampToValueAtTime(BASE, ctx.currentTime+3.500);
+      fetchWithRetry('bgm_main.mp3',0).then(function(ab){ return ctx.decodeAudioData(ab); }).then(function(buf){
+        buffer=buf; schedule(); pollTimer=setInterval(poll,100);
+        window.__lyriaBgm={playing:true,ctx:ctx,duration:buf.duration};
+      }).catch(function(e){ console.warn('lyria bgm unavailable', e); window.__lyriaBgm={playing:false,error:String(e)}; });
+    }catch(e){ window.__lyriaBgm={playing:false,error:String(e)}; }
+  }
+  document.addEventListener('pointerdown', start);
+  document.addEventListener('touchstart', start);
+  document.addEventListener('visibilitychange', function(){
+    if(!ctx||!baseGain) return;
+    if(document.hidden){
+      baseGain.gain.cancelScheduledValues(ctx.currentTime);
+      baseGain.gain.setValueAtTime(baseGain.gain.value, ctx.currentTime);
+      baseGain.gain.linearRampToValueAtTime(0, ctx.currentTime+0.250);
+      suspendTimer=setTimeout(function(){ if(document.hidden&&ctx){ ctx.suspend(); if(pollTimer){clearInterval(pollTimer); pollTimer=null;} } },280);
+    } else if(started && buffer){
+      if(suspendTimer){ clearTimeout(suspendTimer); suspendTimer=null; }
+      ctx.resume();
+      var s=readState(); if(s){ prevExited=s.exited||0; curKey=keyOf(s); candKey=curKey; candCount=0; setScene(curKey); }
+      if(!pollTimer) pollTimer=setInterval(poll,100);
+      baseGain.gain.cancelScheduledValues(ctx.currentTime);
+      baseGain.gain.setValueAtTime(baseGain.gain.value, ctx.currentTime);
+      baseGain.gain.linearRampToValueAtTime(BASE, ctx.currentTime+1.200);
+    }
+  });
 })();
 </script>
 </body>
