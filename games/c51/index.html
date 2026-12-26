@@ -3358,8 +3358,134 @@
     requestAnimationFrame(frame);
   }
 
+  window.__c51Hook = { state: () => ({ idx: hoodie ? hoodie.idx : 0, diff: hoodie ? Math.abs(hoodie.leftLen - hoodie.rightLen) : 999, allDone: allDoneTime > 0 }) };
   requestAnimationFrame(frame);
 })();
+</script>
+<script>
+// Lyria BGM add-only module for 261226-c51 (hoodie strings). Design: design.md (Carbon)
+// Own AudioContext; does not touch the game's existing Web Audio sounds. Reads state via window.__c51Hook only.
+(function(){
+  var LOOP_START=2.000, LOOP_END=166.000, XFADE=6.000, PERIOD=(LOOP_END-LOOP_START)-XFADE; // 158.000
+  var BASE=0.15;
+  var ctx=null, buffer=null, baseGain=null, stageGain=null, duckGain=null, lifeGain=null;
+  var started=false, schedTimer=null, pollTimer=null, nextWhen=0, suspendTimer=null;
+  var curKey='', alignSince=0, lastDuck=0;
+  function curve(asc){ var a=new Float32Array(128); for(var i=0;i<128;i++){ var t=i/127; a[i]=asc?Math.sin(t*Math.PI/2):Math.cos(t*Math.PI/2);} return a; }
+  var CURVE_IN=curve(true), CURVE_OUT=curve(false);
+  var QUAD_IN=(function(){ var a=new Float32Array(128); for(var i=0;i<128;i++){ var t=i/127; a[i]=t*t; } return a; })();
+  function readState(){ try{ var h=window.__c51Hook; return h&&h.state?h.state():null; }catch(e){ return null; } }
+  function keyOf(s){
+    if(!s) return 'open';
+    if(s.allDone) return 'done';
+    if((s.idx||0)>=3) return 'late';
+    if((s.idx||0)>=1) return 'mid';
+    return 'open';
+  }
+  function rampTo(mult, sec){
+    if(!stageGain||!ctx) return;
+    var t=ctx.currentTime;
+    stageGain.gain.cancelScheduledValues(t);
+    stageGain.gain.setValueAtTime(stageGain.gain.value, t);
+    stageGain.gain.linearRampToValueAtTime(mult, t+Math.max(0.01,sec));
+  }
+  function setStage(key){
+    if(key==='open') rampTo(1.00, 2.000);
+    else if(key==='mid') rampTo(1.08, 2.500);
+    else if(key==='late') rampTo(1.15, 3.000);
+    else if(key==='done') rampTo(1.20, 2.000);
+  }
+  function duck(){
+    if(!duckGain||!ctx) return;
+    var t=ctx.currentTime;
+    duckGain.gain.cancelScheduledValues(t);
+    duckGain.gain.setValueAtTime(duckGain.gain.value, t);
+    duckGain.gain.linearRampToValueAtTime(0.82, t+0.180);
+    duckGain.gain.setValueAtTime(0.82, t+0.180+0.450);
+    duckGain.gain.linearRampToValueAtTime(1.00, t+0.180+0.450+1.400);
+  }
+  function makeSlot(when){
+    var src=ctx.createBufferSource(); src.buffer=buffer;
+    var g=ctx.createGain(); g.gain.value=0;
+    src.connect(g); g.connect(baseGain);
+    src.start(when, LOOP_START, (LOOP_END-LOOP_START)+XFADE);
+    g.gain.setValueCurveAtTime(CURVE_IN, when, XFADE);
+    g.gain.setValueAtTime(1, when+PERIOD);
+    g.gain.setValueCurveAtTime(CURVE_OUT, when+PERIOD, XFADE);
+  }
+  function armScheduler(first){
+    makeSlot(first); nextWhen=first+PERIOD;
+    if(schedTimer) clearInterval(schedTimer);
+    schedTimer=setInterval(function(){
+      if(!ctx||ctx.state!=='running') return;
+      if(ctx.currentTime>=nextWhen-1.0){ makeSlot(nextWhen); nextWhen+=PERIOD; }
+    },200);
+  }
+  function poll(){
+    var s=readState(); if(!s||!ctx) return;
+    var k=keyOf(s);
+    if(k!==curKey){ setStage(k); curKey=k; }
+    var now=performance.now();
+    if(typeof s.diff==='number' && s.diff<=3 && !s.allDone){
+      if(!alignSince) alignSince=now;
+      else if(now-alignSince>=120 && now-lastDuck>=1500){ lastDuck=now; alignSince=0; duck(); }
+    } else alignSince=0;
+  }
+  function fetchWithRetry(url, attempt){
+    var ctrl=new AbortController(); var to=setTimeout(function(){ctrl.abort();},10000);
+    return fetch(url,{signal:ctrl.signal}).then(function(r){
+      clearTimeout(to);
+      if(!r.ok){ var e=new Error('http '+r.status); e.noRetry=(r.status===403||r.status===404||r.status===410||r.status===401); throw e; }
+      return r.arrayBuffer();
+    }).catch(function(e){
+      clearTimeout(to);
+      if(e.noRetry || attempt>=3) throw e;
+      var delays=[1000,2000,4000];
+      return new Promise(function(res){ setTimeout(res, delays[attempt]); }).then(function(){ return fetchWithRetry(url, attempt+1); });
+    });
+  }
+  function start(){
+    if(started) return; started=true;
+    try{
+      var AC=window.AudioContext||window.webkitAudioContext; if(!AC) return;
+      ctx=new AC();
+      if(ctx.state==='suspended') ctx.resume();
+      baseGain=ctx.createGain(); baseGain.gain.value=BASE;
+      stageGain=ctx.createGain(); stageGain.gain.value=1;
+      duckGain=ctx.createGain(); duckGain.gain.value=1;
+      lifeGain=ctx.createGain(); lifeGain.gain.value=0;
+      baseGain.connect(stageGain); stageGain.connect(duckGain); duckGain.connect(lifeGain); lifeGain.connect(ctx.destination);
+      lifeGain.gain.setValueCurveAtTime(QUAD_IN, ctx.currentTime, 3.500);
+      fetchWithRetry('bgm_main.mp3',0).then(function(ab){ return ctx.decodeAudioData(ab); }).then(function(buf){
+        buffer=buf; armScheduler(ctx.currentTime+0.05); pollTimer=setInterval(poll,100); poll();
+        window.__lyriaBgm={playing:true,ctx:ctx,duration:buf.duration};
+      }).catch(function(e){ console.warn('lyria bgm unavailable', e); window.__lyriaBgm={playing:false,error:String(e)}; });
+    }catch(e){ window.__lyriaBgm={playing:false,error:String(e)}; }
+  }
+  document.addEventListener('pointerdown', start);
+  document.addEventListener('touchstart', start);
+  document.addEventListener('keydown', start);
+  document.addEventListener('visibilitychange', function(){
+    if(!ctx||!lifeGain) return;
+    if(document.hidden){
+      lifeGain.gain.cancelScheduledValues(ctx.currentTime);
+      lifeGain.gain.setValueAtTime(lifeGain.gain.value, ctx.currentTime);
+      lifeGain.gain.linearRampToValueAtTime(0, ctx.currentTime+0.250);
+      suspendTimer=setTimeout(function(){ if(document.hidden&&ctx){ ctx.suspend(); if(schedTimer){clearInterval(schedTimer); schedTimer=null;} } },280);
+    } else if(started && buffer){
+      if(suspendTimer){ clearTimeout(suspendTimer); suspendTimer=null; }
+      ctx.resume();
+      setTimeout(function(){
+        if(!ctx||document.hidden) return;
+        if(!schedTimer) armScheduler(ctx.currentTime+0.05);
+        lifeGain.gain.cancelScheduledValues(ctx.currentTime);
+        lifeGain.gain.setValueAtTime(lifeGain.gain.value, ctx.currentTime);
+        lifeGain.gain.linearRampToValueAtTime(1, ctx.currentTime+1.800);
+      },80);
+    }
+  });
+})();
+
 </script>
 </body>
 </html>
