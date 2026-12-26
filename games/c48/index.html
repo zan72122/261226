@@ -1,0 +1,2573 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title></title>
+<style>
+  *, *::before, *::after {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html, body {
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    background-color: #b47c48;
+    touch-action: none;
+    overscroll-behavior: none;
+    position: fixed;
+    inset: 0;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  // ============================================================================
+  // 1. 物量・寸法・物理仕様の定数定義
+  // ============================================================================
+  const LOGICAL_W = 1366;
+  const LOGICAL_H = 1024;
+  const CENTER_X = LOGICAL_W * 0.5; // 683
+  const CENTER_Y = LOGICAL_H * 0.5; // 512
+
+  // 木の机の描き込み物量
+  const WOOD_GRAIN_CURVES = 32;
+  const WOOD_GRAIN_SPECKS = 1500;
+  const SUNLIGHT_BANDS = 2;
+  const PHONE_SHADOW_LAYERS = 3;
+
+  // スマホ筐体外寸 (1060 x 530, 角丸52, メタリックリム4)
+  const PHONE_W = 1060;
+  const PHONE_H = 530;
+  const PHONE_X = CENTER_X - PHONE_W * 0.5; // 153
+  const PHONE_Y = CENTER_Y - PHONE_H * 0.5; // 247
+  const PHONE_R = 52;
+  const PHONE_RIM_W = 4;
+
+  // スマホ画面・保護フィルム有効領域 (960 x 480, 角丸36, 上下ベゼル25, 左右ベゼル50)
+  const FILM_W = 960;
+  const FILM_H = 480;
+  const FILM_X = CENTER_X - FILM_W * 0.5; // 203
+  const FILM_Y = CENTER_Y - FILM_H * 0.5; // 272
+  const FILM_R = 36;
+  const FILM_CHAMFER_W = 1.5;
+
+  // 気泡の個数・寸法・制限
+  const INITIAL_DIAMETERS = [80, 74, 66, 60, 54, 46, 40]; // 大2, 中3, 小2 = 計7粒
+  const INITIAL_MIN_GAP = 24;
+  const INITIAL_MIN_EDGE_DIST = 75;
+  const MIN_DIAMETER = 14;
+  const MIN_RADIUS = MIN_DIAMETER * 0.5; // 7
+  const MAX_DIAMETER = 140;
+  const MAX_RADIUS = MAX_DIAMETER * 0.5; // 70
+  const MAX_BUBBLES = 32;
+
+  // タッチ・物理挙動の閾値
+  const TOUCH_MARGIN = 18;
+  const TAP_ADVANCE_MIN = 4.2;
+  const TAP_ADVANCE_MAX = 5.8;
+  const MIN_FORWARD_PER_FRAME = 0.42; // 0.4 px/frame 以上の前進成分保証
+  const SPEED_SLOW_MAX = 200;         // 200 px/s 以下：ちぎれず1粒のまま滑らかに抜ける
+  const SPEED_FAST_MIN = 220;         // 220 px/s 超：尾が伸びて分裂域へ
+  const SPEED_EDGE_RUSH = 240;        // 240 px/s 超：縁際(15〜100px)で核の一拍発動
+  const EDGE_NEAR_MIN = 15;
+  const EDGE_NEAR_MAX = 100;
+  const TAIL_LEN_MIN = 35;
+  const TAIL_LEN_MAX = 110;
+  const TAIL_SPLIT_RATIO = 0.85;
+
+  // 光と蓄積エフェクト物量
+  const PRISM_PARTICLES_PER_EXIT = 24;
+  const MAX_EDGE_GLOWS = 48;
+  const EDGE_GLOW_LEN_MIN = 24;
+  const EDGE_GLOW_LEN_MAX = 56;
+  const RESONANCE_STEP_SEC = 0.03;
+  const FINALE_WAVES_COUNT = 4;
+  const FINALE_PARTICLES_COUNT = 96;
+
+  // ============================================================================
+  // 2. ユーティリティ＆幾何演算
+  // ============================================================================
+  const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smoothstep = (e0, e1, x) => {
+    const t = clamp((x - e0) / (e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return function () {
+      a |= 0;
+      a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function roundRectPath(ctx, x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.lineTo(x + w - rr, y);
+    ctx.arcTo(x + w, y, x + w, y + rr, rr);
+    ctx.lineTo(x + w, y + h - rr);
+    ctx.arcTo(x + w, y + h, x + w - rr, y + h, rr);
+    ctx.lineTo(x + rr, y + h);
+    ctx.arcTo(x, y + h, x, y + h - rr, rr);
+    ctx.lineTo(x, y + rr);
+    ctx.arcTo(x, y, x + rr, y, rr);
+    ctx.closePath();
+  }
+
+  // フィルム有効領域（角丸矩形 960x480, R=36）の最短縁座標・外向き法線・残り距離を厳密算出
+  const FILM_HALF_W = FILM_W * 0.5;
+  const FILM_HALF_H = FILM_H * 0.5;
+  const FILM_CORE_W = FILM_HALF_W - FILM_R; // 444
+  const FILM_CORE_H = FILM_HALF_H - FILM_R; // 204
+
+  function getFilmEdgeInfo(px, py) {
+    const dx = px - CENTER_X;
+    const dy = py - CENTER_Y;
+    const qx = clamp(dx, -FILM_CORE_W, FILM_CORE_W);
+    const qy = clamp(dy, -FILM_CORE_H, FILM_CORE_H);
+    const ex = dx - qx;
+    const ey = dy - qy;
+    const elen = Math.hypot(ex, ey);
+
+    if (elen > 1e-4) {
+      const nx = ex / elen;
+      const ny = ey / elen;
+      const bx = CENTER_X + qx + nx * FILM_R;
+      const by = CENTER_Y + qy + ny * FILM_R;
+      const distToEdge = FILM_R - elen;
+      return { bx, by, nx, ny, tx: -ny, ty: nx, distToEdge };
+    }
+
+    const dRight = FILM_HALF_W - dx;
+    const dLeft = FILM_HALF_W + dx;
+    const dBottom = FILM_HALF_H - dy;
+    const dTop = FILM_HALF_H + dy;
+    const minD = Math.min(dRight, dLeft, dBottom, dTop);
+
+    if (minD === dTop) {
+      return { bx: px, by: FILM_Y, nx: 0, ny: -1, tx: 1, ty: 0, distToEdge: dTop };
+    } else if (minD === dBottom) {
+      return { bx: px, by: FILM_Y + FILM_H, nx: 0, ny: 1, tx: -1, ty: 0, distToEdge: dBottom };
+    } else if (minD === dLeft) {
+      return { bx: FILM_X, by: py, nx: -1, ny: 0, tx: 0, ty: -1, distToEdge: dLeft };
+    } else {
+      return { bx: FILM_X + FILM_W, by: py, nx: 1, ny: 0, tx: 0, ty: 1, distToEdge: dRight };
+    }
+  }
+
+  function clampInsideFilm(px, py, margin) {
+    const info = getFilmEdgeInfo(px, py);
+    if (info.distToEdge < margin) {
+      const push = margin - info.distToEdge;
+      return {
+        x: px - info.nx * push,
+        y: py - info.ny * push
+      };
+    }
+    return { x: px, y: py };
+  }
+
+  // ============================================================================
+  // 3. プロシージャル音響エンジン（Web Audio API・外部音源ゼロ・例外安全）
+  // ============================================================================
+  class ProceduralAudio {
+    constructor() {
+      this.ctx = null;
+      this.master = null;
+      this.slideGain = null;
+      this.slideFilter = null;
+      this.initialized = false;
+    }
+
+    init() {
+      if (this.initialized) {
+        if (this.ctx && this.ctx.state === 'suspended') {
+          this.ctx.resume().catch(() => {});
+        }
+        return;
+      }
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        this.ctx = new AC();
+        this.master = this.ctx.createGain();
+        this.master.gain.value = 0.26;
+        this.master.connect(this.ctx.destination);
+
+        // フィルム密着スライド用の連続ソフトノイズ源
+        const bufLen = this.ctx.sampleRate * 2;
+        const noiseBuf = this.ctx.createBuffer(1, bufLen, this.ctx.sampleRate);
+        const data = noiseBuf.getChannelData(0);
+        for (let i = 0; i < bufLen; i++) {
+          data[i] = (Math.random() * 2 - 1) * 0.5;
+        }
+        const noiseSrc = this.ctx.createBufferSource();
+        noiseSrc.buffer = noiseBuf;
+        noiseSrc.loop = true;
+
+        this.slideFilter = this.ctx.createBiquadFilter();
+        this.slideFilter.type = 'bandpass';
+        this.slideFilter.frequency.value = 1100;
+        this.slideFilter.Q.value = 3.8;
+
+        this.slideGain = this.ctx.createGain();
+        this.slideGain.gain.value = 0.0;
+
+        noiseSrc.connect(this.slideFilter);
+        this.slideFilter.connect(this.slideGain);
+        this.slideGain.connect(this.master);
+        noiseSrc.start();
+
+        if (this.ctx.state === 'suspended') {
+          this.ctx.resume().catch(() => {});
+        }
+        this.initialized = true;
+      } catch (_) {
+        this.initialized = false;
+      }
+    }
+
+    updateSlide(speed, isDragging, contactTime, localGloss) {
+      if (!this.initialized || !this.ctx || !this.slideGain) return;
+      try {
+        const now = this.ctx.currentTime;
+        if (!isDragging || speed < 4) {
+          this.slideGain.gain.setTargetAtTime(0.0, now, 0.04);
+          return;
+        }
+        const norm = clamp(speed / 320, 0, 1);
+        const deepFactor = contactTime > 0.9 ? 1.25 : 1.0;
+        const glossSmooth = 1.0 + localGloss * 0.2;
+        const freq = (880 + norm * 1050) * glossSmooth;
+        const vol = clamp(0.012 + norm * 0.038 * deepFactor, 0, 0.065);
+        this.slideFilter.frequency.setTargetAtTime(freq, now, 0.04);
+        this.slideGain.gain.setTargetAtTime(vol, now, 0.035);
+      } catch (_) {}
+    }
+
+    playTap(isBubble) {
+      if (!this.initialized || !this.ctx) return;
+      try {
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sine';
+        if (isBubble) {
+          osc.frequency.setValueAtTime(310, now);
+          osc.frequency.exponentialRampToValueAtTime(470, now + 0.035);
+          osc.frequency.exponentialRampToValueAtTime(365, now + 0.08);
+          g.gain.setValueAtTime(0.001, now);
+          g.gain.linearRampToValueAtTime(0.14, now + 0.01);
+          g.gain.exponentialRampToValueAtTime(0.0008, now + 0.085);
+          osc.connect(g);
+          g.connect(this.master);
+          osc.start(now);
+          osc.stop(now + 0.09);
+        } else {
+          osc.frequency.setValueAtTime(1180, now);
+          osc.frequency.exponentialRampToValueAtTime(760, now + 0.05);
+          g.gain.setValueAtTime(0.001, now);
+          g.gain.linearRampToValueAtTime(0.045, now + 0.006);
+          g.gain.exponentialRampToValueAtTime(0.0008, now + 0.055);
+          osc.connect(g);
+          g.connect(this.master);
+          osc.start(now);
+          osc.stop(now + 0.06);
+        }
+      } catch (_) {}
+    }
+
+    playSplit(radius, delaySec = 0, indexOffset = 0) {
+      if (!this.initialized || !this.ctx) return;
+      try {
+        const t0 = this.ctx.currentTime + delaySec;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        const sizeFactor = clamp(18 / Math.max(7, radius), 0.85, 1.55);
+        const baseFreq = (560 + indexOffset * 95) * sizeFactor;
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(baseFreq, t0);
+        osc.frequency.exponentialRampToValueAtTime(baseFreq * 2.15, t0 + 0.044);
+
+        g.gain.setValueAtTime(0.001, t0);
+        g.gain.linearRampToValueAtTime(0.15, t0 + 0.007);
+        g.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.052);
+
+        osc.connect(g);
+        g.connect(this.master);
+        osc.start(t0);
+        osc.stop(t0 + 0.056);
+      } catch (_) {}
+    }
+
+    playMerge(newRadius, chainStep = 0) {
+      if (!this.initialized || !this.ctx) return;
+      try {
+        const now = this.ctx.currentTime;
+        const pentatonic = [1.0, 1.122, 1.26, 1.498, 1.682, 2.0, 2.245];
+        const stepRatio = pentatonic[Math.min(chainStep, pentatonic.length - 1)];
+        const sizePitch = clamp(42 / Math.max(14, newRadius), 0.72, 1.35);
+        const f0 = 330 * sizePitch * stepRatio;
+
+        const osc1 = this.ctx.createOscillator();
+        const osc2 = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+
+        osc1.type = 'sine';
+        osc2.type = 'triangle';
+        osc1.frequency.setValueAtTime(f0 * 0.84, now);
+        osc1.frequency.exponentialRampToValueAtTime(f0 * 1.48, now + 0.075);
+        osc1.frequency.exponentialRampToValueAtTime(f0 * 1.28, now + 0.13);
+
+        osc2.frequency.setValueAtTime(f0 * 1.68, now);
+        osc2.frequency.exponentialRampToValueAtTime(f0 * 2.52, now + 0.09);
+
+        const g2 = this.ctx.createGain();
+        g2.gain.value = 0.22;
+
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.19, now + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0008, now + 0.14);
+
+        osc1.connect(g);
+        osc2.connect(g2);
+        g2.connect(g);
+        g.connect(this.master);
+
+        osc1.start(now);
+        osc2.start(now);
+        osc1.stop(now + 0.15);
+        osc2.stop(now + 0.15);
+      } catch (_) {}
+    }
+
+    playExit(radius, mergeCount) {
+      if (!this.initialized || !this.ctx) return;
+      try {
+        const now = this.ctx.currentTime;
+        const notes = mergeCount >= 3
+          ? [659.25, 830.61, 987.77, 1318.51, 1661.22]
+          : mergeCount >= 1
+            ? [659.25, 830.61, 1174.66, 1567.98]
+            : [698.46, 1046.5, 1396.91];
+
+        const energyBoost = clamp(1 + mergeCount * 0.16, 1, 1.55);
+
+        notes.forEach((freq, idx) => {
+          const t = now + idx * 0.026;
+          const osc = this.ctx.createOscillator();
+          const sub = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          const subG = this.ctx.createGain();
+
+          osc.type = 'sine';
+          sub.type = 'sine';
+          osc.frequency.setValueAtTime(freq, t);
+          sub.frequency.setValueAtTime(freq * 2.003, t);
+
+          subG.gain.value = 0.18;
+          const dur = (0.48 + idx * 0.09) * energyBoost;
+          const amp = (0.11 / Math.sqrt(idx + 1)) * Math.min(1.3, energyBoost);
+
+          g.gain.setValueAtTime(0.0008, t);
+          g.gain.linearRampToValueAtTime(amp, t + 0.014);
+          g.gain.exponentialRampToValueAtTime(0.0006, t + dur);
+
+          osc.connect(g);
+          sub.connect(subG);
+          subG.connect(g);
+          g.connect(this.master);
+
+          osc.start(t);
+          sub.start(t);
+          osc.stop(t + dur + 0.02);
+          sub.stop(t + dur + 0.02);
+        });
+      } catch (_) {}
+    }
+
+    playResonanceSparkle(delaySec, index) {
+      if (!this.initialized || !this.ctx) return;
+      try {
+        if (index > 18 && index % 2 === 1) return;
+        const t = this.ctx.currentTime + delaySec;
+        const scale = [1567.98, 1760.0, 1975.53, 2349.32, 2637.02, 3135.96];
+        const freq = scale[index % scale.length];
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+
+        g.gain.setValueAtTime(0.0005, t);
+        g.gain.linearRampToValueAtTime(0.026, t + 0.005);
+        g.gain.exponentialRampToValueAtTime(0.0005, t + 0.11);
+
+        osc.connect(g);
+        g.connect(this.master);
+        osc.start(t);
+        osc.stop(t + 0.12);
+      } catch (_) {}
+    }
+
+    playFinale() {
+      if (!this.initialized || !this.ctx) return;
+      try {
+        const now = this.ctx.currentTime;
+        const chord = [
+          523.25, 659.25, 783.99, 987.77, 1174.66,
+          1318.51, 1567.98, 1975.53, 2349.32, 2637.02
+        ];
+        chord.forEach((freq, i) => {
+          const t = now + i * 0.075;
+          const osc = this.ctx.createOscillator();
+          const over = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          const og = this.ctx.createGain();
+
+          osc.type = 'sine';
+          over.type = 'sine';
+          osc.frequency.setValueAtTime(freq, t);
+          over.frequency.setValueAtTime(freq * 2.0, t);
+          og.gain.value = 0.22;
+
+          const dur = 1.5 + (chord.length - i) * 0.08;
+          g.gain.setValueAtTime(0.0008, t);
+          g.gain.linearRampToValueAtTime(0.095, t + 0.03);
+          g.gain.exponentialRampToValueAtTime(0.0005, t + dur);
+
+          osc.connect(g);
+          over.connect(og);
+          og.connect(g);
+          g.connect(this.master);
+
+          osc.start(t);
+          over.start(t);
+          osc.stop(t + dur + 0.03);
+          over.stop(t + dur + 0.03);
+        });
+      } catch (_) {}
+    }
+
+    playMirrorShimmer(normX) {
+      if (!this.initialized || !this.ctx) return;
+      try {
+        const now = this.ctx.currentTime;
+        if (this._lastShimmer && now - this._lastShimmer < 0.09) return;
+        this._lastShimmer = now;
+        const notes = [1046.5, 1174.66, 1318.51, 1567.98, 1760.0, 2093.0];
+        const idx = clamp(Math.floor(normX * notes.length), 0, notes.length - 1);
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(notes[idx], now);
+        g.gain.setValueAtTime(0.0005, now);
+        g.gain.linearRampToValueAtTime(0.038, now + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0005, now + 0.28);
+        osc.connect(g);
+        g.connect(this.master);
+        osc.start(now);
+        osc.stop(now + 0.3);
+      } catch (_) {}
+    }
+  }
+
+  const audio = new ProceduralAudio();
+
+  // ============================================================================
+  // 4. キャンバス構成＆オフスクリーンバッファ生成
+  // ============================================================================
+  const canvas = document.getElementById('stage');
+  const ctx = canvas.getContext('2d');
+
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+  let currentDpr = 0;
+  let cachesBuilt = false;
+
+  // 背景（木の机）キャッシュとスマホ影＋筐体キャッシュ（ワイド比率の画面端まで木目が広がる拡張幅）
+  const DESK_PAD = 420;
+  const deskCache = document.createElement('canvas');
+  const phoneBodyCache = document.createElement('canvas');
+
+  // 密着グロス（軌跡つや）記録用オフスクリーンキャンバス：仕様通り 960 x 480 px を 1枚
+  const glossCanvas = document.createElement('canvas');
+  glossCanvas.width = FILM_W;  // 960
+  glossCanvas.height = FILM_H; // 480
+  const glossCtx = glossCanvas.getContext('2d');
+
+  // 密着グロスの空間濃度グリッド（後続気泡の滑走安定と輪郭輝度増幅の高速参照用）
+  const GLOSS_GRID_COLS = 48;
+  const GLOSS_GRID_ROWS = 24;
+  const glossGrid = new Float32Array(GLOSS_GRID_COLS * GLOSS_GRID_ROWS);
+
+  function buildStaticCaches(dpr) {
+    const cacheScale = Math.min(Math.max(dpr, 1), 2);
+
+    // 1) 温かい木の机（画面全体に広がる天然木の茶色机面・ベジェ木目曲線32本・微細グレイン粒子1500個）
+    const dw = LOGICAL_W + DESK_PAD * 2;
+    const dh = LOGICAL_H + DESK_PAD * 2;
+    deskCache.width = Math.round(dw * cacheScale);
+    deskCache.height = Math.round(dh * cacheScale);
+    const dctx = deskCache.getContext('2d');
+    dctx.save();
+    dctx.scale(cacheScale, cacheScale);
+    dctx.translate(DESK_PAD, DESK_PAD);
+
+    // 温かみのある天然木ブラウンのベースグラデーション
+    const bgGrad = dctx.createLinearGradient(-DESK_PAD, -DESK_PAD * 0.5, LOGICAL_W + DESK_PAD, LOGICAL_H + DESK_PAD * 0.5);
+    bgGrad.addColorStop(0.0, '#cf9860');
+    bgGrad.addColorStop(0.32, '#c1864e');
+    bgGrad.addColorStop(0.68, '#b0743e');
+    bgGrad.addColorStop(1.0, '#9b6230');
+    dctx.fillStyle = bgGrad;
+    dctx.fillRect(-DESK_PAD, -DESK_PAD, dw, dh);
+
+    // 板目の自然な濃淡バンド
+    const rand = mulberry32(20201366);
+    for (let b = 0; b < 10; b++) {
+      const yBand = -220 + (b / 9) * (LOGICAL_H + 440);
+      const bandGrad = dctx.createLinearGradient(0, yBand - 105, 0, yBand + 105);
+      bandGrad.addColorStop(0, 'rgba(110, 62, 24, 0)');
+      bandGrad.addColorStop(0.5, b % 2 === 0 ? 'rgba(102, 56, 20, 0.12)' : 'rgba(240, 198, 148, 0.10)');
+      bandGrad.addColorStop(1, 'rgba(110, 62, 24, 0)');
+      dctx.fillStyle = bandGrad;
+      dctx.fillRect(-DESK_PAD, yBand - 105, dw, 210);
+    }
+
+    // 緩やかなベジェ木目曲線 32本（木目がはっきり温かく見える天然木の陰影と導管）
+    const spanTop = -180;
+    const spanHeight = LOGICAL_H + 360;
+    for (let i = 0; i < WOOD_GRAIN_CURVES; i++) {
+      const t = (i + 0.5) / WOOD_GRAIN_CURVES;
+      const baseY = spanTop + t * spanHeight + (rand() - 0.5) * 26;
+      const startY = baseY + (rand() - 0.5) * 18;
+      const cp1x = LOGICAL_W * (0.22 + (rand() - 0.5) * 0.14);
+      const cp1y = baseY + Math.sin(i * 0.62) * 34 + (rand() - 0.5) * 24;
+      const cp2x = LOGICAL_W * (0.78 + (rand() - 0.5) * 0.14);
+      const cp2y = baseY - Math.cos(i * 0.51) * 32 + (rand() - 0.5) * 24;
+      const endY = baseY + (rand() - 0.5) * 28;
+
+      // 木目の柔らかな濃茶シェード帯
+      dctx.beginPath();
+      dctx.moveTo(-DESK_PAD, startY);
+      dctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, LOGICAL_W + DESK_PAD, endY);
+      dctx.lineWidth = 6.5 + rand() * 8.5;
+      dctx.strokeStyle = `rgba(88, 45, 15, ${(0.055 + rand() * 0.05).toFixed(3)})`;
+      dctx.stroke();
+
+      // 木目の芯線
+      dctx.beginPath();
+      dctx.moveTo(-DESK_PAD, startY);
+      dctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, LOGICAL_W + DESK_PAD, endY);
+      const coreAlpha = 0.17 + rand() * 0.15;
+      dctx.lineWidth = 1.3 + rand() * 2.3;
+      dctx.strokeStyle = `rgba(74, 37, 12, ${coreAlpha.toFixed(3)})`;
+      dctx.stroke();
+
+      // 木目に沿う明るい導管ハイライト
+      dctx.beginPath();
+      dctx.moveTo(-DESK_PAD, startY + 2.4);
+      dctx.bezierCurveTo(cp1x, cp1y + 2.4, cp2x, cp2y + 2.4, LOGICAL_W + DESK_PAD, endY + 2.4);
+      dctx.lineWidth = 0.95;
+      dctx.strokeStyle = `rgba(246, 208, 162, ${(coreAlpha * 0.36).toFixed(3)})`;
+      dctx.stroke();
+    }
+
+    // 微細な木肌グレイン粒子 1,500個
+    for (let i = 0; i < WOOD_GRAIN_SPECKS; i++) {
+      const gx = -DESK_PAD * 0.45 + rand() * (LOGICAL_W + DESK_PAD * 0.9);
+      const gy = -DESK_PAD * 0.35 + rand() * (LOGICAL_H + DESK_PAD * 0.7);
+      const rx = 1.3 + rand() * 4.2;
+      const ry = 0.4 + rand() * 0.95;
+      const rot = (rand() - 0.5) * 0.14;
+      const isDark = rand() > 0.28;
+      const a = isDark ? (0.07 + rand() * 0.11) : (0.06 + rand() * 0.08);
+
+      dctx.beginPath();
+      dctx.ellipse(gx, gy, rx, ry, rot, 0, Math.PI * 2);
+      dctx.fillStyle = isDark
+        ? `rgba(72, 36, 11, ${a.toFixed(3)})`
+        : `rgba(245, 210, 168, ${a.toFixed(3)})`;
+      dctx.fill();
+    }
+
+    // 机外周のごく穏やかなビネット（茶色の温かみを保つ程度）
+    const vig = dctx.createRadialGradient(CENTER_X, CENTER_Y, 420, CENTER_X, CENTER_Y, 1080);
+    vig.addColorStop(0, 'rgba(52, 26, 8, 0)');
+    vig.addColorStop(1, 'rgba(48, 22, 6, 0.16)');
+    dctx.fillStyle = vig;
+    dctx.fillRect(-DESK_PAD, -DESK_PAD, dw, dh);
+    dctx.restore();
+
+    // 2) スマホ直下の濃淡3層ソフトドロップシャドウ＋スマホ筐体ベース
+    phoneBodyCache.width = Math.round(LOGICAL_W * cacheScale);
+    phoneBodyCache.height = Math.round(LOGICAL_H * cacheScale);
+    const pctx = phoneBodyCache.getContext('2d');
+    pctx.save();
+    pctx.scale(cacheScale, cacheScale);
+
+    // 濃淡3層のソフトドロップシャドウ
+    const shadowSpecs = [
+      { ox: 14, oy: 26, blur: 54, color: 'rgba(40, 20, 6, 0.30)' },
+      { ox: 7,  oy: 13, blur: 24, color: 'rgba(30, 14, 4, 0.36)' },
+      { ox: 2,  oy: 5,  blur: 8,  color: 'rgba(18, 8, 2, 0.48)' }
+    ];
+    for (let s = 0; s < PHONE_SHADOW_LAYERS; s++) {
+      const sp = shadowSpecs[s];
+      pctx.save();
+      pctx.shadowOffsetX = sp.ox;
+      pctx.shadowOffsetY = sp.oy;
+      pctx.shadowBlur = sp.blur;
+      pctx.shadowColor = sp.color;
+      roundRectPath(pctx, PHONE_X, PHONE_Y, PHONE_W, PHONE_H, PHONE_R);
+      pctx.fillStyle = '#0a0c10';
+      pctx.fill();
+      pctx.restore();
+    }
+
+    // 外周メタリックリム (幅 4 px)
+    roundRectPath(pctx, PHONE_X, PHONE_Y, PHONE_W, PHONE_H, PHONE_R);
+    const rimGrad = pctx.createLinearGradient(PHONE_X, PHONE_Y, PHONE_X + PHONE_W, PHONE_Y + PHONE_H);
+    rimGrad.addColorStop(0.0, '#e2e7ee');
+    rimGrad.addColorStop(0.22, '#8b94a0');
+    rimGrad.addColorStop(0.48, '#cfd6e0');
+    rimGrad.addColorStop(0.75, '#59616c');
+    rimGrad.addColorStop(1.0, '#2e333b');
+    pctx.fillStyle = rimGrad;
+    pctx.fill();
+
+    // メタリックリムの内側エッジの微細ハイライト
+    roundRectPath(pctx, PHONE_X + 1, PHONE_Y + 1, PHONE_W - 2, PHONE_H - 2, PHONE_R - 1);
+    pctx.lineWidth = 1;
+    pctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    pctx.stroke();
+
+    // リム内側（幅4pxを除いた黒ガラスベゼル筐体）
+    const innerX = PHONE_X + PHONE_RIM_W;
+    const innerY = PHONE_Y + PHONE_RIM_W;
+    const innerW = PHONE_W - PHONE_RIM_W * 2;
+    const innerH = PHONE_H - PHONE_RIM_W * 2;
+    const innerR = PHONE_R - PHONE_RIM_W;
+
+    roundRectPath(pctx, innerX, innerY, innerW, innerH, innerR);
+    const bezelGrad = pctx.createLinearGradient(innerX, innerY, innerX + innerW, innerY + innerH);
+    bezelGrad.addColorStop(0.0, '#13171e');
+    bezelGrad.addColorStop(0.45, '#0b0e13');
+    bezelGrad.addColorStop(1.0, '#07090d');
+    pctx.fillStyle = bezelGrad;
+    pctx.fill();
+
+    // ベゼルガラス外周の控えめなインナーグロウ
+    roundRectPath(pctx, innerX + 0.75, innerY + 0.75, innerW - 1.5, innerH - 1.5, innerR - 0.75);
+    pctx.lineWidth = 1;
+    pctx.strokeStyle = 'rgba(195, 215, 238, 0.12)';
+    pctx.stroke();
+
+    pctx.restore();
+  }
+
+  function resizeCanvas() {
+    const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    canvas.width = Math.round(vw * dpr);
+    canvas.height = Math.round(vh * dpr);
+
+    viewScale = Math.min(vw / LOGICAL_W, vh / LOGICAL_H);
+    viewOffsetX = (vw - LOGICAL_W * viewScale) * 0.5;
+    viewOffsetY = (vh - LOGICAL_H * viewScale) * 0.5;
+
+    if (!cachesBuilt || Math.abs(dpr - currentDpr) > 0.01) {
+      currentDpr = dpr;
+      cachesBuilt = true;
+      buildStaticCaches(dpr);
+    }
+  }
+
+  window.addEventListener('resize', resizeCanvas);
+  resizeCanvas();
+
+  function clientToLogical(clientX, clientY) {
+    return {
+      x: (clientX - viewOffsetX) / viewScale,
+      y: (clientY - viewOffsetY) / viewScale
+    };
+  }
+
+  // ============================================================================
+  // 5. 密着グロス（透明感のある薄い光沢・淡い艶）記録と空間グリッド参照
+  // ============================================================================
+  function stampSingleGlossSpot(lx, ly, halfW, strengthMultiplier) {
+    // 白い塗料のようなシミにならず、黒ガラスが透けて見える透明感のある淡い艶グラデーション
+    const grad = glossCtx.createRadialGradient(lx, ly, halfW * 0.10, lx, ly, halfW);
+    const aCore = clamp(0.022 * strengthMultiplier, 0.007, 0.042);
+    grad.addColorStop(0.0, `rgba(155, 205, 248, ${(aCore * 0.48).toFixed(4)})`);
+    grad.addColorStop(0.54, `rgba(195, 228, 255, ${(aCore * 0.85).toFixed(4)})`);
+    grad.addColorStop(0.80, `rgba(215, 238, 255, ${(aCore * 0.40).toFixed(4)})`);
+    grad.addColorStop(1.0, 'rgba(180, 222, 255, 0)');
+
+    glossCtx.fillStyle = grad;
+    glossCtx.beginPath();
+    glossCtx.arc(lx, ly, halfW, 0, Math.PI * 2);
+    glossCtx.fill();
+
+    // 物理連鎖③（滑走安定・気泡輪郭の輝度増幅）用の空間グリッドへ密着度を蓄積
+    const colCenter = Math.floor((lx / FILM_W) * GLOSS_GRID_COLS);
+    const rowCenter = Math.floor((ly / FILM_H) * GLOSS_GRID_ROWS);
+    const cellRadX = Math.ceil((halfW / FILM_W) * GLOSS_GRID_COLS);
+    const cellRadY = Math.ceil((halfW / FILM_H) * GLOSS_GRID_ROWS);
+
+    for (let r = rowCenter - cellRadY; r <= rowCenter + cellRadY; r++) {
+      if (r < 0 || r >= GLOSS_GRID_ROWS) continue;
+      for (let c = colCenter - cellRadX; c <= colCenter + cellRadX; c++) {
+        if (c < 0 || c >= GLOSS_GRID_COLS) continue;
+        const cx = ((c + 0.5) / GLOSS_GRID_COLS) * FILM_W;
+        const cy = ((r + 0.5) / GLOSS_GRID_ROWS) * FILM_H;
+        const d = Math.hypot(cx - lx, cy - ly) / halfW;
+        if (d < 1) {
+          const idx = r * GLOSS_GRID_COLS + c;
+          glossGrid[idx] = Math.min(1.0, glossGrid[idx] + (1 - d) * 0.14 * strengthMultiplier);
+        }
+      }
+    }
+  }
+
+  // 移動距離に応じて一定間隔でのみスタンプし、低速・停止時の過剰な白飽和を防ぐ
+  function recordBubbleGlossTrail(b, strengthMultiplier) {
+    const bandWidth = clamp(b.r * 2 * 1.06, 36, 84);
+    const halfW = bandWidth * 0.5;
+    const spacing = Math.max(7.5, halfW * 0.36);
+
+    const dx = b.x - b.glossAnchorX;
+    const dy = b.y - b.glossAnchorY;
+    const dist = Math.hypot(dx, dy);
+    if (dist < spacing) return;
+
+    const steps = Math.floor(dist / spacing);
+    const ux = dx / dist;
+    const uy = dy / dist;
+
+    for (let i = 1; i <= steps; i++) {
+      const sx = b.glossAnchorX + ux * (spacing * i);
+      const sy = b.glossAnchorY + uy * (spacing * i);
+      stampSingleGlossSpot(sx - FILM_X, sy - FILM_Y, halfW, strengthMultiplier);
+    }
+
+    b.glossAnchorX += ux * (spacing * steps);
+    b.glossAnchorY += uy * (spacing * steps);
+  }
+
+  function sampleLocalGloss(px, py) {
+    const lx = px - FILM_X;
+    const ly = py - FILM_Y;
+    if (lx < 0 || lx >= FILM_W || ly < 0 || ly >= FILM_H) return 0;
+    const c = clamp(Math.floor((lx / FILM_W) * GLOSS_GRID_COLS), 0, GLOSS_GRID_COLS - 1);
+    const r = clamp(Math.floor((ly / FILM_H) * GLOSS_GRID_ROWS), 0, GLOSS_GRID_ROWS - 1);
+    return glossGrid[r * GLOSS_GRID_COLS + c];
+  }
+
+  // ============================================================================
+  // 6. ゲーム状態・気泡・光エフェクト管理
+  // ============================================================================
+  let nextBubbleId = 1;
+  const bubbles = [];
+  const sweepWaves = [];
+  const prismParticles = [];
+  const edgeGlows = [];
+  const ripples = [];
+  const convergeBeams = [];
+
+  let elapsedTime = 0;
+  let baseGlossLevel = 0.08;
+  let exitedTotalCount = 0;
+  // 拡充（Neonプラン(2)【高】机上ゆらぎ連鎖）：抜けた縁の記録・机の花びらの揺れ・全周ウェーブ
+  const exitedEdges = { top: false, bottom: false, left: false, right: false };
+  let deskSway = 0;
+  let perimeterWave = 0;
+  const deskPetals = [
+    { x: 120, y: 330, c: '255,183,197', ph: 0.0 }, { x: 1252, y: 300, c: '255,244,214', ph: 1.1 },
+    { x: 150, y: 730, c: '255,255,255', ph: 2.2 }, { x: 1220, y: 760, c: '255,183,197', ph: 0.7 },
+    { x: 420, y: 138, c: '255,244,214', ph: 1.8 }, { x: 950, y: 880, c: '255,255,255', ph: 2.9 },
+    { x: 683, y: 120, c: '255,183,197', ph: 0.4 }, { x: 300, y: 890, c: '255,244,214', ph: 1.5 }
+  ];
+  let mergeComboCount = 0;
+  let mergeComboTimer = 0;
+
+  let isFinaleTriggered = false;
+  let finaleElapsed = 0;
+  let mirrorHighlight = { active: false, x: CENTER_X, y: CENTER_Y, targetX: CENTER_X, targetY: CENTER_Y, alpha: 0 };
+
+  function createBubble(x, y, radius, mergeCount = 0) {
+    return {
+      id: nextBubbleId++,
+      x,
+      y,
+      r: clamp(radius, MIN_RADIUS, MAX_RADIUS),
+      vx: 0,
+      vy: 0,
+      mergeCount,
+      glossAnchorX: x,
+      glossAnchorY: y,
+      // しずく尾・分裂管理
+      tailLength: 0,
+      tailDirX: -1,
+      tailDirY: 0,
+      splitTimer: 0,
+      strokeSplitCount: 0,
+      maxStrokeSplits: 3,
+      edgeRushActive: false,
+      edgeRushSplitsDone: 0,
+      // 直近通過軌跡（尾の後に残る小粒の正確な配置用）
+      trail: [{ x, y }],
+      // タップ・合体時の純粋な物理弾性減衰（静止時の自律脈動は一切なし）
+      wobbleAmp: 0,
+      wobblePhase: 0,
+      wobbleAngle: 0,
+      moveDirX: 1,
+      moveDirY: 0,
+      moveStretch: 0,
+      // 単発タップ時の確実前進量
+      tapAdvanceRem: 0,
+      tapDirX: 0,
+      tapDirY: 0,
+      // 分裂直後の視覚・親子クールダウン
+      appearDelay: 0,
+      filamentX: x,
+      filamentY: y,
+      filamentLife: 0,
+      parentCooldownId: 0,
+      parentCooldownTime: 0
+    };
+  }
+
+  // 初期7粒の配置（間隔 24px 以上、四辺縁から中心まで 75px 以上）
+  function initBubbles() {
+    bubbles.length = 0;
+    const fallbackCoords = [
+      { x: 382, y: 422 }, // d=80
+      { x: 705, y: 558 }, // d=74
+      { x: 964, y: 408 }, // d=66
+      { x: 528, y: 614 }, // d=60
+      { x: 562, y: 384 }, // d=54
+      { x: 856, y: 624 }, // d=46
+      { x: 326, y: 612 }  // d=40
+    ];
+
+    const zones = [
+      { xMin: 300, xMax: 450, yMin: 360, yMax: 480 },
+      { xMin: 640, xMax: 770, yMin: 490, yMax: 630 },
+      { xMin: 890, xMax: 1050, yMin: 360, yMax: 480 },
+      { xMin: 460, xMax: 590, yMin: 550, yMax: 660 },
+      { xMin: 500, xMax: 640, yMin: 355, yMax: 445 },
+      { xMin: 800, xMax: 960, yMin: 555, yMax: 665 },
+      { xMin: 290, xMax: 410, yMin: 550, yMax: 660 }
+    ];
+
+    for (let i = 0; i < INITIAL_DIAMETERS.length; i++) {
+      const r = INITIAL_DIAMETERS[i] * 0.5;
+      const z = zones[i];
+      let placed = null;
+
+      for (let attempt = 0; attempt < 400; attempt++) {
+        const cx = z.xMin + Math.random() * (z.xMax - z.xMin);
+        const cy = z.yMin + Math.random() * (z.yMax - z.yMin);
+        const edge = getFilmEdgeInfo(cx, cy);
+        if (edge.distToEdge < INITIAL_MIN_EDGE_DIST) continue;
+
+        let ok = true;
+        for (let j = 0; j < bubbles.length; j++) {
+          const other = bubbles[j];
+          const surfaceGap = Math.hypot(cx - other.x, cy - other.y) - (r + other.r);
+          if (surfaceGap < INITIAL_MIN_GAP) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) {
+          placed = { x: cx, y: cy };
+          break;
+        }
+      }
+
+      if (!placed) {
+        placed = fallbackCoords[i];
+      }
+      bubbles.push(createBubble(placed.x, placed.y, r, 0));
+    }
+  }
+
+  initBubbles();
+
+  // ============================================================================
+  // 7. ポインタ入力・ドラッグ状態
+  // ============================================================================
+  const drag = {
+    active: false,
+    pointerId: null,
+    bubble: null,
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    lastY: 0,
+    grabOffsetX: 0,
+    grabOffsetY: 0,
+    totalMoveDist: 0,
+    contactTime: 0,
+    hadDeepAdhesion: false,
+    forwardedThisPress: 0,
+    smoothedSpeed: 0,
+    peakRecentSpeed: 0,
+    history: [],
+    periodicRippleTimer: 0
+  };
+
+  function recordPointerHistory(x, y, nowSec) {
+    drag.history.push({ x, y, t: nowSec });
+    while (drag.history.length > 1 && nowSec - drag.history[0].t > 0.065) {
+      drag.history.shift();
+    }
+  }
+
+  function computePointerVelocity(nowSec) {
+    while (drag.history.length > 1 && nowSec - drag.history[0].t > 0.065) {
+      drag.history.shift();
+    }
+    if (drag.history.length < 2) {
+      return { speed: 0, dx: 0, dy: 0 };
+    }
+    const first = drag.history[0];
+    const last = drag.history[drag.history.length - 1];
+    if (nowSec - last.t > 0.045) {
+      return { speed: 0, dx: 0, dy: 0 };
+    }
+    const dt = Math.max(0.008, nowSec - first.t);
+    const vx = (last.x - first.x) / dt;
+    const vy = (last.y - first.y) / dt;
+    const speed = Math.hypot(vx, vy);
+    return {
+      speed,
+      dx: speed > 1e-3 ? vx / speed : 0,
+      dy: speed > 1e-3 ? vy / speed : 0
+    };
+  }
+
+  function findHitBubble(px, py) {
+    let best = null;
+    let bestScore = Infinity;
+    for (let i = 0; i < bubbles.length; i++) {
+      const b = bubbles[i];
+      if (b.appearDelay > 0.02) continue;
+      const d = Math.hypot(px - b.x, py - b.y);
+      if (d <= b.r + TOUCH_MARGIN) {
+        const score = d - b.r;
+        if (score < bestScore) {
+          bestScore = score;
+          best = b;
+        }
+      }
+    }
+    return best;
+  }
+
+  function spawnRipple(x, y, startR, endR, maxAlpha, duration = 0.55) {
+    ripples.push({
+      x,
+      y,
+      r0: startR,
+      r1: endR,
+      maxAlpha,
+      age: 0,
+      duration
+    });
+  }
+
+  function isInsideFilm(px, py) {
+    return getFilmEdgeInfo(px, py).distToEdge >= -4;
+  }
+
+  function onPointerDown(clientX, clientY, pointerId) {
+    audio.init();
+    if (drag.active) return;
+
+    const pt = clientToLogical(clientX, clientY);
+    const nowSec = performance.now() * 0.001;
+
+    drag.active = true;
+    drag.pointerId = pointerId;
+    drag.startX = pt.x;
+    drag.startY = pt.y;
+    drag.lastX = pt.x;
+    drag.lastY = pt.y;
+    drag.totalMoveDist = 0;
+    drag.contactTime = 0;
+    drag.hadDeepAdhesion = false;
+    drag.forwardedThisPress = 0;
+    drag.smoothedSpeed = 0;
+    drag.peakRecentSpeed = 0;
+    drag.periodicRippleTimer = 0;
+    drag.history = [{ x: pt.x, y: pt.y, t: nowSec }];
+
+    if (isFinaleTriggered) {
+      if (isInsideFilm(pt.x, pt.y)) {
+        mirrorHighlight.active = true;
+        mirrorHighlight.targetX = pt.x;
+        mirrorHighlight.targetY = pt.y;
+        mirrorHighlight.x = pt.x;
+        mirrorHighlight.y = pt.y;
+        spawnRipple(pt.x, pt.y, 8, 92, 0.22, 0.7);
+        audio.playMirrorShimmer((pt.x - FILM_X) / FILM_W);
+      }
+      return;
+    }
+
+    const hit = findHitBubble(pt.x, pt.y);
+    if (hit) {
+      attachBubbleToDrag(hit, pt.x, pt.y);
+      audio.playTap(true);
+    } else if (isInsideFilm(pt.x, pt.y)) {
+      spawnRipple(pt.x, pt.y, 6, 62, 0.16, 0.52);
+      stampSingleGlossSpot(pt.x - FILM_X, pt.y - FILM_Y, 20, 0.6);
+      audio.playTap(false);
+    }
+  }
+
+  function attachBubbleToDrag(b, px, py) {
+    drag.bubble = b;
+    drag.contactTime = 0;
+    drag.hadDeepAdhesion = false;
+    drag.forwardedThisPress = 0;
+    const ox = b.x - px;
+    const oy = b.y - py;
+    const olen = Math.hypot(ox, oy);
+    const maxOff = b.r * 0.45;
+    if (olen > maxOff && olen > 1e-3) {
+      drag.grabOffsetX = (ox / olen) * maxOff;
+      drag.grabOffsetY = (oy / olen) * maxOff;
+    } else {
+      drag.grabOffsetX = ox;
+      drag.grabOffsetY = oy;
+    }
+    b.glossAnchorX = b.x;
+    b.glossAnchorY = b.y;
+    b.strokeSplitCount = 0;
+    b.edgeRushActive = false;
+    b.edgeRushSplitsDone = 0;
+    b.wobbleAmp = Math.max(b.wobbleAmp, 0.08);
+    b.wobblePhase = 0;
+  }
+
+  function onPointerMove(clientX, clientY, pointerId) {
+    if (!drag.active || drag.pointerId !== pointerId) return;
+    const pt = clientToLogical(clientX, clientY);
+    const nowSec = performance.now() * 0.001;
+
+    const segDist = Math.hypot(pt.x - drag.lastX, pt.y - drag.lastY);
+    drag.totalMoveDist += segDist;
+    recordPointerHistory(pt.x, pt.y, nowSec);
+
+    if (isFinaleTriggered) {
+      if (isInsideFilm(pt.x, pt.y)) {
+        mirrorHighlight.active = true;
+        mirrorHighlight.targetX = pt.x;
+        mirrorHighlight.targetY = pt.y;
+        if (segDist > 6) {
+          audio.playMirrorShimmer((pt.x - FILM_X) / FILM_W);
+        }
+      }
+      drag.lastX = pt.x;
+      drag.lastY = pt.y;
+      return;
+    }
+
+    if (!drag.bubble) {
+      const hit = findHitBubble(pt.x, pt.y);
+      if (hit) {
+        attachBubbleToDrag(hit, pt.x, pt.y);
+        audio.playTap(true);
+      }
+    }
+
+    drag.lastX = pt.x;
+    drag.lastY = pt.y;
+  }
+
+  function onPointerUp(pointerId) {
+    if (!drag.active || (pointerId !== null && drag.pointerId !== pointerId)) return;
+
+    if (!isFinaleTriggered && drag.bubble && bubbles.includes(drag.bubble)) {
+      const b = drag.bubble;
+      // 単発タップ判定：押した気泡がぷるんと微細に弾み、最も近い縁へ合計 4〜6 px 確実に前進
+      if (drag.contactTime <= 0.3 && drag.totalMoveDist <= 14) {
+        const targetTapAdvance = TAP_ADVANCE_MIN + Math.random() * (TAP_ADVANCE_MAX - TAP_ADVANCE_MIN);
+        const remain = Math.max(1.2, targetTapAdvance - drag.forwardedThisPress);
+        const edge = getFilmEdgeInfo(b.x, b.y);
+        b.tapAdvanceRem = remain;
+        b.tapDirX = edge.nx;
+        b.tapDirY = edge.ny;
+        b.wobbleAmp = 0.17;
+        b.wobblePhase = 0;
+        b.wobbleAngle = Math.atan2(edge.ny, edge.nx);
+        const halfW = clamp(b.r * 2 * 1.06, 36, 84) * 0.5;
+        stampSingleGlossSpot(b.x - FILM_X, b.y - FILM_Y, halfW, 0.55);
+      }
+      b.edgeRushActive = false;
+    }
+
+    mirrorHighlight.active = false;
+    drag.active = false;
+    drag.pointerId = null;
+    drag.bubble = null;
+    drag.smoothedSpeed = 0;
+    audio.updateSlide(0, false, 0, 0);
+  }
+
+  // イベント登録（iPadブラウザ特有のスクロール・バウンス・拡大・メニューを完全無効化）
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    if (canvas.setPointerCapture) {
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+    }
+    onPointerDown(e.clientX, e.clientY, e.pointerId);
+  }, { passive: false });
+
+  canvas.addEventListener('pointermove', (e) => {
+    e.preventDefault();
+    onPointerMove(e.clientX, e.clientY, e.pointerId);
+  }, { passive: false });
+
+  canvas.addEventListener('pointerup', (e) => {
+    e.preventDefault();
+    onPointerUp(e.pointerId);
+  }, { passive: false });
+
+  canvas.addEventListener('pointercancel', (e) => {
+    e.preventDefault();
+    onPointerUp(e.pointerId);
+  }, { passive: false });
+
+  ['touchstart', 'touchmove', 'touchend', 'gesturestart', 'gesturechange', 'contextmenu', 'selectstart'].forEach((evName) => {
+    window.addEventListener(evName, (e) => e.preventDefault(), { passive: false });
+  });
+
+  // ============================================================================
+  // 8. 分裂・合体・排出・連鎖エフェクトのロジック
+  // ============================================================================
+  function getTrailPositionBehind(b, desiredDistBack) {
+    let acc = 0;
+    let prevX = b.x;
+    let prevY = b.y;
+    for (let i = b.trail.length - 1; i >= 0; i--) {
+      const tp = b.trail[i];
+      const seg = Math.hypot(tp.x - prevX, tp.y - prevY);
+      if (acc + seg >= desiredDistBack && seg > 1e-3) {
+        const ratio = (desiredDistBack - acc) / seg;
+        return {
+          x: lerp(prevX, tp.x, ratio),
+          y: lerp(prevY, tp.y, ratio)
+        };
+      }
+      acc += seg;
+      prevX = tp.x;
+      prevY = tp.y;
+    }
+    return {
+      x: b.x + b.tailDirX * desiredDistBack,
+      y: b.y + b.tailDirY * desiredDistBack
+    };
+  }
+
+  // 同時存在上限 32粒 到達時の最近接即時合体
+  function enforceBubbleCap() {
+    while (bubbles.length > MAX_BUBBLES) {
+      let bestI = 0;
+      let bestJ = 1;
+      let minGap = Infinity;
+      for (let i = 0; i < bubbles.length; i++) {
+        for (let j = i + 1; j < bubbles.length; j++) {
+          const gap = Math.hypot(bubbles[i].x - bubbles[j].x, bubbles[i].y - bubbles[j].y) - (bubbles[i].r + bubbles[j].r);
+          if (gap < minGap) {
+            minGap = gap;
+            bestI = i;
+            bestJ = j;
+          }
+        }
+      }
+      mergeTwoBubbles(bubbles[bestI], bubbles[bestJ], true);
+    }
+  }
+
+  // 通常高速ドラッグ時の尾からの小気泡ちぎれ
+  function splitDropFromTail(b, speed) {
+    if (b.r * 2 < 21.5) return false;
+
+    const excess = clamp((speed - SPEED_FAST_MIN) / 360, 0, 1);
+    const idealDropDiam = clamp(b.r * 2 * (0.33 + Math.random() * 0.09 + excess * 0.04), MIN_DIAMETER, 28);
+    let dropR = idealDropDiam * 0.5;
+
+    const maxDropArea = b.r * b.r - MIN_RADIUS * MIN_RADIUS;
+    if (maxDropArea < MIN_RADIUS * MIN_RADIUS) return false;
+    dropR = clamp(dropR, MIN_RADIUS, Math.sqrt(maxDropArea));
+
+    const newHeadR = Math.sqrt(Math.max(MIN_RADIUS * MIN_RADIUS, b.r * b.r - dropR * dropR));
+    const backDist = Math.max(newHeadR + dropR + 12, b.tailLength * 0.82);
+    const rawPos = getTrailPositionBehind(b, backDist);
+    const safePos = clampInsideFilm(rawPos.x, rawPos.y, dropR + 12);
+
+    b.r = newHeadR;
+    b.tailLength *= 0.52;
+    b.strokeSplitCount++;
+    if (b.edgeRushActive) {
+      b.edgeRushSplitsDone++;
+    }
+
+    const drop = createBubble(safePos.x, safePos.y, dropR, 0);
+    drop.filamentX = b.x;
+    drop.filamentY = b.y;
+    drop.filamentLife = 0.14;
+    drop.wobbleAmp = 0.18;
+    drop.wobbleAngle = Math.atan2(b.tailDirY, b.tailDirX);
+    drop.parentCooldownId = b.id;
+    drop.parentCooldownTime = 0.22;
+
+    bubbles.push(drop);
+    audio.playSplit(dropR, 0, b.strokeSplitCount);
+    enforceBubbleCap();
+    return true;
+  }
+
+  // 縁際での「核の一拍」：先頭が縁から抜けると同時に、伸びた尾がぷつぷつっとちぎれて指のあとに 2粒 残る
+  function spawnEdgeRushRemnants(b, exitInfo) {
+    const needed = Math.max(0, 2 - b.edgeRushSplitsDone);
+    if (needed <= 0) return;
+
+    const diam = b.r * 2;
+    if (diam < MIN_DIAMETER + 4) return;
+
+    const countToSpawn = (needed === 2 && diam >= 23) ? 2 : 1;
+    const spawned = [];
+
+    for (let k = 0; k < countToSpawn; k++) {
+      let targetDiam;
+      if (diam >= 34) {
+        targetDiam = k === 0 ? (21 + Math.random() * 6) : (18.5 + Math.random() * 5.5);
+      } else if (diam >= 26) {
+        targetDiam = 18 + Math.random() * 3.5;
+      } else {
+        targetDiam = clamp(diam * 0.64, MIN_DIAMETER, 19);
+      }
+      const dropR = clamp(targetDiam * 0.5, MIN_RADIUS, 14);
+
+      const backDist = k === 0 ? (34 + dropR) : (68 + dropR * 2);
+      let pos = getTrailPositionBehind(b, backDist);
+
+      const edgeCheck = getFilmEdgeInfo(pos.x, pos.y);
+      const minEdgeMargin = k === 0 ? Math.max(26, dropR + 16) : Math.max(56, dropR + 40);
+      if (edgeCheck.distToEdge < minEdgeMargin) {
+        const pushIn = minEdgeMargin - edgeCheck.distToEdge;
+        pos = {
+          x: pos.x - exitInfo.nx * pushIn + exitInfo.tx * (k === 0 ? -2 : 2),
+          y: pos.y - exitInfo.ny * pushIn + exitInfo.ty * (k === 0 ? -2 : 2)
+        };
+      }
+
+      if (spawned.length > 0) {
+        const first = spawned[0];
+        const dx = pos.x - first.x;
+        const dy = pos.y - first.y;
+        const d = Math.hypot(dx, dy);
+        const minCenterDist = first.r + dropR + 13;
+        if (d < minCenterDist) {
+          const dirX = d > 1e-3 ? dx / d : -exitInfo.nx;
+          const dirY = d > 1e-3 ? dy / d : -exitInfo.ny;
+          pos = clampInsideFilm(
+            first.x + dirX * minCenterDist,
+            first.y + dirY * minCenterDist,
+            dropR + 16
+          );
+        }
+      }
+
+      const rem = createBubble(pos.x, pos.y, dropR, 0);
+      rem.appearDelay = k * 0.062;
+      rem.filamentX = k === 0 ? exitInfo.bx : spawned[0].x;
+      rem.filamentY = k === 0 ? exitInfo.by : spawned[0].y;
+      rem.filamentLife = 0.17 + k * 0.06;
+      rem.wobbleAmp = 0.2;
+      rem.wobbleAngle = Math.atan2(exitInfo.ny, exitInfo.nx);
+      rem.parentCooldownId = k === 1 && spawned[0] ? spawned[0].id : b.id;
+      rem.parentCooldownTime = 0.24;
+
+      bubbles.push(rem);
+      spawned.push(rem);
+      audio.playSplit(dropR, k * 0.062, k + 1);
+    }
+
+    let areaLeft = b.r * b.r;
+    for (const s of spawned) {
+      areaLeft -= s.r * s.r * 0.65;
+    }
+    b.r = Math.max(MIN_RADIUS, Math.sqrt(Math.max(49, areaLeft)));
+    enforceBubbleCap();
+  }
+
+  // 2つの気泡の合体と周囲（気泡半径×1.25以内）を引き寄せるフィルムたわみ波連鎖
+  function mergeTwoBubbles(b1, b2, silent = false) {
+    const idx2 = bubbles.indexOf(b2);
+    if (idx2 === -1) return b1;
+
+    const a1 = b1.r * b1.r;
+    const a2 = b2.r * b2.r;
+    const totalArea = a1 + a2;
+    const newR = clamp(Math.sqrt(totalArea), MIN_RADIUS, MAX_RADIUS);
+
+    let w1 = a1 / totalArea;
+    let w2 = a2 / totalArea;
+    if (drag.bubble === b1) {
+      w1 = 0.78;
+      w2 = 0.22;
+    } else if (drag.bubble === b2) {
+      w1 = 0.22;
+      w2 = 0.78;
+    }
+
+    const mx = b1.x * w1 + b2.x * w2;
+    const my = b1.y * w1 + b2.y * w2;
+    const clampedPos = clampInsideFilm(mx, my, Math.min(newR * 0.6, 22));
+
+    b1.x = clampedPos.x;
+    b1.y = clampedPos.y;
+    b1.glossAnchorX = b1.x;
+    b1.glossAnchorY = b1.y;
+    b1.r = newR;
+    b1.mergeCount = b1.mergeCount + b2.mergeCount + 1;
+    b1.wobbleAmp = 0.22;
+    b1.wobblePhase = 0;
+    b1.wobbleAngle = Math.atan2(b2.y - b1.y, b2.x - b1.x);
+
+    if (drag.bubble === b2) {
+      drag.bubble = b1;
+      drag.grabOffsetX = b1.x - drag.lastX;
+      drag.grabOffsetY = b1.y - drag.lastY;
+    }
+
+    bubbles.splice(idx2, 1);
+
+    if (!silent) {
+      mergeComboTimer = 0.85;
+      mergeComboCount++;
+      audio.playMerge(newR, mergeComboCount - 1);
+
+      const pullRange = newR * 1.25;
+      spawnRipple(b1.x, b1.y, newR * 0.75, newR + pullRange, 0.22, 0.44);
+
+      for (let i = 0; i < bubbles.length; i++) {
+        const other = bubbles[i];
+        if (other === b1 || other.appearDelay > 0.01) continue;
+        const dx = b1.x - other.x;
+        const dy = b1.y - other.y;
+        const centerDist = Math.hypot(dx, dy);
+        const surfaceDist = centerDist - (newR + other.r);
+        if (surfaceDist <= pullRange && centerDist > 1e-3) {
+          const proximity = 1 - clamp(surfaceDist / Math.max(1, pullRange), 0, 1);
+          const pullImpulse = (85 + proximity * 145) * clamp(26 / Math.max(12, other.r), 0.65, 1.5);
+          other.vx += (dx / centerDist) * pullImpulse;
+          other.vy += (dy / centerDist) * pullImpulse;
+          other.wobbleAmp = Math.max(other.wobbleAmp, 0.08 * proximity);
+        }
+      }
+    }
+
+    return b1;
+  }
+
+  // 気泡が縁から抜けた瞬間の光・蓄積・共鳴連鎖・フィナーレ発動
+  function exitBubbleAtEdge(b, edgeInfo, isEdgeRush) {
+    if (isEdgeRush) {
+      spawnEdgeRushRemnants(b, edgeInfo);
+    }
+
+    const idx = bubbles.indexOf(b);
+    if (idx !== -1) {
+      bubbles.splice(idx, 1);
+    }
+    if (drag.bubble === b) {
+      drag.bubble = null;
+      audio.updateSlide(0, false, 0, 0);
+    }
+
+    exitedTotalCount++;
+    if (Math.abs(edgeInfo.ny) > Math.abs(edgeInfo.nx)) { exitedEdges[edgeInfo.ny < 0 ? 'top' : 'bottom'] = true; }
+    else { exitedEdges[edgeInfo.nx < 0 ? 'left' : 'right'] = true; }
+    deskSway = 1;
+    if (exitedEdges.top && exitedEdges.bottom && exitedEdges.left && exitedEdges.right && perimeterWave <= 0) { perimeterWave = 1; }
+
+    // 連鎖②：合体内圧の蓄積に応じた大解放スイープ光倍率（通常の 1.5〜2.5倍 の太さと輝度）
+    const releaseScale = b.mergeCount > 0
+      ? clamp(1.5 + (b.mergeCount - 1) * 0.34, 1.5, 2.5)
+      : 1.0;
+
+    // 画面全体の鏡面つや蓄積値の上昇
+    const glossGain = 0.075 * (1 + b.mergeCount * 0.85);
+    baseGlossLevel = clamp(baseGlossLevel + glossGain, 0, 0.92);
+
+    // 1粒抜けるたびに走る光：幅違いの透明感ある光沢スイープ帯 2〜3本
+    const bandCount = (b.mergeCount >= 1 || b.r >= 30) ? 3 : 2;
+    const baseAngle = Math.atan2(-edgeInfo.ny, -edgeInfo.nx);
+    const slantAngle = lerp(baseAngle, Math.PI * 0.22, 0.38);
+
+    for (let i = 0; i < bandCount; i++) {
+      const widthBase = i === 0 ? 105 : i === 1 ? 42 : 68;
+      const alphaBase = i === 0 ? 0.20 : i === 1 ? 0.28 : 0.14;
+      sweepWaves.push({
+        originX: edgeInfo.bx,
+        originY: edgeInfo.by,
+        dirX: Math.cos(slantAngle + (i - 0.5) * 0.06),
+        dirY: Math.sin(slantAngle + (i - 0.5) * 0.06),
+        width: widthBase * releaseScale,
+        alpha: clamp(alphaBase * Math.sqrt(releaseScale), 0.10, 0.52),
+        progress: -0.08 - i * 0.07,
+        speed: 1.75 + i * 0.18,
+        isFinale: false
+      });
+    }
+
+    // 抜けた縁の地点からきらめく微細プリズム光粒子 24個
+    const prismColors = [
+      [255, 255, 255],
+      [205, 242, 255],
+      [255, 238, 198],
+      [230, 210, 255]
+    ];
+    for (let i = 0; i < PRISM_PARTICLES_PER_EXIT; i++) {
+      const spread = (Math.random() - 0.5) * Math.PI * 0.92;
+      const inwardAngle = Math.atan2(-edgeInfo.ny, -edgeInfo.nx) + spread;
+      const spd = (55 + Math.random() * 190) * Math.sqrt(releaseScale);
+      const col = prismColors[i % prismColors.length];
+      prismParticles.push({
+        x: edgeInfo.bx - edgeInfo.nx * 3,
+        y: edgeInfo.by - edgeInfo.ny * 3,
+        vx: Math.cos(inwardAngle) * spd,
+        vy: Math.sin(inwardAngle) * spd,
+        size: (1.4 + Math.random() * 2.6) * (releaseScale > 1.2 ? 1.2 : 1.0),
+        r: col[0],
+        g: col[1],
+        b: col[2],
+        age: 0,
+        life: 0.45 + Math.random() * 0.45,
+        twinklePhase: Math.random() * Math.PI * 2
+      });
+    }
+
+    // 連鎖④：既存の全エッジグロウへ 0.03秒刻み の時間差ウェーブで共鳴フラッシュ伝播
+    if (edgeGlows.length > 0) {
+      const sorted = edgeGlows
+        .map((eg) => ({ eg, d: Math.hypot(eg.x - edgeInfo.bx, eg.y - edgeInfo.by) }))
+        .sort((a, b2) => a.d - b2.d);
+
+      sorted.forEach((item, idx2) => {
+        const delay = (idx2 + 1) * RESONANCE_STEP_SEC;
+        item.eg.flashDelay = delay;
+        item.eg.flashPending = true;
+        audio.playResonanceSparkle(delay, idx2);
+      });
+    }
+
+    // フィルム四辺の縁に宿る「エッジグロウ（抜け光の結晶）」の蓄積（長さ 24〜56px、最大 48箇所）
+    const glowLen = clamp(24 + (b.r / 50) * 20 + b.mergeCount * 5, EDGE_GLOW_LEN_MIN, EDGE_GLOW_LEN_MAX);
+    const halfL = glowLen * 0.5;
+    const pLeft = getFilmEdgeInfo(edgeInfo.bx - edgeInfo.tx * halfL, edgeInfo.by - edgeInfo.ty * halfL);
+    const pRight = getFilmEdgeInfo(edgeInfo.bx + edgeInfo.tx * halfL, edgeInfo.by + edgeInfo.ty * halfL);
+
+    if (edgeGlows.length < MAX_EDGE_GLOWS) {
+      edgeGlows.push({
+        x: edgeInfo.bx,
+        y: edgeInfo.by,
+        x1: pLeft.bx,
+        y1: pLeft.by,
+        x2: pRight.bx,
+        y2: pRight.by,
+        nx: edgeInfo.nx,
+        ny: edgeInfo.ny,
+        length: glowLen,
+        intensity: clamp(0.75 + b.mergeCount * 0.18, 0.75, 1.65),
+        flashEnergy: 1.0,
+        flashDelay: 0,
+        flashPending: false
+      });
+    } else {
+      let nearest = edgeGlows[0];
+      let bestD = Infinity;
+      for (let i = 0; i < edgeGlows.length; i++) {
+        const d = Math.hypot(edgeGlows[i].x - edgeInfo.bx, edgeGlows[i].y - edgeInfo.by);
+        if (d < bestD) {
+          bestD = d;
+          nearest = edgeGlows[i];
+        }
+      }
+      nearest.intensity = Math.min(2.4, nearest.intensity + 0.35 + b.mergeCount * 0.12);
+      nearest.flashEnergy = 1.3;
+    }
+
+    audio.playExit(b.r, b.mergeCount);
+
+    // 最後の1粒が縁から抜けた瞬間（全0粒）→ フィナーレ連鎖発動
+    if (bubbles.length === 0 && !isFinaleTriggered) {
+      triggerFinale();
+    }
+  }
+
+  function triggerFinale() {
+    isFinaleTriggered = true;
+    finaleElapsed = 0;
+    baseGlossLevel = 1.0;
+
+    for (let i = 0; i < edgeGlows.length; i++) {
+      const eg = edgeGlows[i];
+      eg.flashEnergy = 1.6;
+      convergeBeams.push({
+        x0: eg.x,
+        y0: eg.y,
+        x1: CENTER_X + (Math.random() - 0.5) * 90,
+        y1: CENTER_Y + (Math.random() - 0.5) * 50,
+        age: 0,
+        duration: 0.58 + (i % 5) * 0.04
+      });
+    }
+
+    // 画面全体を駆け抜ける大光沢ウェーブ 4波
+    const waveAngles = [0.34, 0.38, -0.32, 0.36];
+    for (let w = 0; w < FINALE_WAVES_COUNT; w++) {
+      const ang = waveAngles[w];
+      sweepWaves.push({
+        originX: CENTER_X,
+        originY: CENTER_Y,
+        dirX: Math.cos(ang),
+        dirY: Math.sin(ang),
+        width: 175 + w * 34,
+        alpha: 0.34 - w * 0.04,
+        progress: -0.25 - w * 0.26,
+        speed: 1.25 + w * 0.08,
+        isFinale: true
+      });
+    }
+
+    // ガラス全域に瞬くスペキュラ光粒子 96個
+    const specColors = [
+      [255, 255, 255],
+      [215, 246, 255],
+      [255, 244, 212],
+      [235, 224, 255]
+    ];
+    for (let i = 0; i < FINALE_PARTICLES_COUNT; i++) {
+      let px = FILM_X + 34 + Math.random() * (FILM_W - 68);
+      let py = FILM_Y + 34 + Math.random() * (FILM_H - 68);
+      const clamped = clampInsideFilm(px, py, 14);
+      px = clamped.x;
+      py = clamped.y;
+      const col = specColors[i % specColors.length];
+      prismParticles.push({
+        x: px,
+        y: py,
+        vx: (Math.random() - 0.5) * 26,
+        vy: (Math.random() - 0.5) * 20 - 8,
+        size: 1.8 + Math.random() * 3.4,
+        r: col[0],
+        g: col[1],
+        b: col[2],
+        age: -0.08 - Math.random() * 0.55,
+        life: 0.95 + Math.random() * 0.95,
+        twinklePhase: Math.random() * Math.PI * 2,
+        isStar: true
+      });
+    }
+
+    audio.playFinale();
+  }
+
+  // ============================================================================
+  // 9. メイン物理＆状態更新ループ
+  // ============================================================================
+  function updateSimulation(dt, nowSec) {
+    elapsedTime += dt;
+    if (deskSway > 0) deskSway = Math.max(0, deskSway - dt * 0.35);
+    if (perimeterWave > 0) perimeterWave = Math.max(0, perimeterWave - dt * 0.25);
+    const frameFactor = dt * 60;
+
+    if (mergeComboTimer > 0) {
+      mergeComboTimer -= dt;
+      if (mergeComboTimer <= 0) mergeComboCount = 0;
+    }
+
+    if (isFinaleTriggered) {
+      finaleElapsed += dt;
+      if (mirrorHighlight.active) {
+        mirrorHighlight.alpha = Math.min(1, mirrorHighlight.alpha + dt * 5.5);
+        mirrorHighlight.x = lerp(mirrorHighlight.x, mirrorHighlight.targetX, 1 - Math.exp(-dt * 16));
+        mirrorHighlight.y = lerp(mirrorHighlight.y, mirrorHighlight.targetY, 1 - Math.exp(-dt * 16));
+      } else {
+        mirrorHighlight.alpha = Math.max(0, mirrorHighlight.alpha - dt * 2.2);
+      }
+    }
+
+    // ドラッグ中の気泡の物理更新
+    if (drag.active && drag.bubble && bubbles.includes(drag.bubble)) {
+      const b = drag.bubble;
+      drag.contactTime += dt;
+
+      if (drag.contactTime >= 0.9) {
+        drag.hadDeepAdhesion = true;
+      }
+
+      const vel = computePointerVelocity(nowSec);
+      const smoothRate = vel.speed > drag.smoothedSpeed ? 22 : 13;
+      drag.smoothedSpeed = lerp(drag.smoothedSpeed, vel.speed, 1 - Math.exp(-dt * smoothRate));
+      drag.peakRecentSpeed = Math.max(drag.smoothedSpeed, drag.peakRecentSpeed * Math.exp(-dt * 5.5));
+
+      const prevX = b.x;
+      const prevY = b.y;
+
+      const desiredX = drag.lastX + drag.grabOffsetX;
+      const desiredY = drag.lastY + drag.grabOffsetY;
+      const followRate = 1 - Math.exp(-dt * 34);
+      let stepX = (desiredX - b.x) * followRate;
+      let stepY = (desiredY - b.y) * followRate;
+
+      // 連鎖③：密着グロス帯の上を通過する際の横ブレ抑制・滑走安定
+      const localGloss = sampleLocalGloss(b.x, b.y);
+      const edgeNow = getFilmEdgeInfo(b.x, b.y);
+
+      if (localGloss > 0.12 && drag.smoothedSpeed <= SPEED_FAST_MIN) {
+        const tangentDot = stepX * edgeNow.tx + stepY * edgeNow.ty;
+        const dampen = localGloss * 0.24;
+        stepX -= edgeNow.tx * tangentDot * dampen;
+        stepY -= edgeNow.ty * tangentDot * dampen;
+      }
+
+      // 接触第4段階（2.0秒以上の極微速深層密着）で縁の間際にあるとき、段差へ滑らかに吸い寄せられる
+      if (drag.contactTime >= 2.0 && drag.smoothedSpeed <= SPEED_SLOW_MAX && edgeNow.distToEdge < b.r + 36) {
+        const suction = (1 - clamp(edgeNow.distToEdge / (b.r + 36), 0, 1)) * 1.15 * frameFactor;
+        stepX += edgeNow.nx * suction;
+        stepY += edgeNow.ny * suction;
+      }
+
+      // 前進保証（「押せば必ず少しは縁へ進む」：最低前進バイアス 0.4 px/フレーム以上・逆戻り抑制）
+      const minForward = MIN_FORWARD_PER_FRAME * frameFactor;
+      const forwardDot = stepX * edgeNow.nx + stepY * edgeNow.ny;
+      if (forwardDot < minForward) {
+        const correction = minForward - forwardDot;
+        stepX += edgeNow.nx * correction;
+        stepY += edgeNow.ny * correction;
+      }
+
+      // サブステップ移動と軌跡記録
+      const totalStep = Math.hypot(stepX, stepY);
+      const subCount = Math.max(1, Math.ceil(totalStep / 5));
+      const subDx = stepX / subCount;
+      const subDy = stepY / subCount;
+
+      for (let s = 0; s < subCount; s++) {
+        b.x += subDx;
+        b.y += subDy;
+
+        const lastTp = b.trail[b.trail.length - 1];
+        if (!lastTp || Math.hypot(b.x - lastTp.x, b.y - lastTp.y) >= 3.5) {
+          b.trail.push({ x: b.x, y: b.y });
+          if (b.trail.length > 72) b.trail.shift();
+        }
+
+        // 縁まで残り距離 15〜100 px の領域での急加速（240 px/s 超）検知 → 核の一拍フラグ
+        const subEdge = getFilmEdgeInfo(b.x, b.y);
+        if (subEdge.distToEdge >= EDGE_NEAR_MIN && subEdge.distToEdge <= EDGE_NEAR_MAX) {
+          if (drag.smoothedSpeed > SPEED_EDGE_RUSH || vel.speed > SPEED_EDGE_RUSH) {
+            b.edgeRushActive = true;
+          }
+        }
+      }
+
+      if (drag.smoothedSpeed < 175 && vel.speed < 175) {
+        b.edgeRushActive = false;
+        b.strokeSplitCount = 0;
+      }
+
+      const actualMove = Math.hypot(b.x - prevX, b.y - prevY);
+      drag.forwardedThisPress += Math.max(0, (b.x - prevX) * edgeNow.nx + (b.y - prevY) * edgeNow.ny);
+
+      if (actualMove > 0.08) {
+        const mdx = (b.x - prevX) / actualMove;
+        const mdy = (b.y - prevY) / actualMove;
+        b.moveDirX = lerp(b.moveDirX, mdx, 0.35);
+        b.moveDirY = lerp(b.moveDirY, mdy, 0.35);
+        const mlen = Math.hypot(b.moveDirX, b.moveDirY) || 1;
+        b.moveDirX /= mlen;
+        b.moveDirY /= mlen;
+        b.tailDirX = -b.moveDirX;
+        b.tailDirY = -b.moveDirY;
+      }
+
+      // 密着グロス（透明感のある薄い光沢・淡い艶）の距離比例記録
+      if (actualMove > 0.15) {
+        const slowFactor = drag.smoothedSpeed <= SPEED_SLOW_MAX ? 1.15 : 0.50;
+        const stage3Boost = drag.contactTime >= 0.9 ? 1.45 : (drag.contactTime >= 0.2 ? 1.0 : 0.75);
+        recordBubbleGlossTrail(b, slowFactor * stage3Boost);
+      }
+
+      // 接触第3段階（0.9〜2.0秒以上）での淡い密着波紋
+      if (drag.contactTime >= 0.9 && drag.smoothedSpeed <= SPEED_SLOW_MAX) {
+        drag.periodicRippleTimer += dt;
+        if (drag.periodicRippleTimer >= 0.44) {
+          drag.periodicRippleTimer = 0;
+          spawnRipple(b.x, b.y, b.r * 0.9, b.r + 30, 0.12, 0.5);
+        }
+      }
+
+      // 速度による「すっと抜ける（200以下）」と「尾が伸びてぷつぷつちぎれる（220超）」の分岐
+      const effectiveSpeed = Math.max(drag.smoothedSpeed, vel.speed * 0.88);
+      const splitSpeedThreshold = (localGloss > 0.25 && effectiveSpeed < SPEED_EDGE_RUSH)
+        ? SPEED_FAST_MIN + 12
+        : SPEED_FAST_MIN;
+
+      if (effectiveSpeed > splitSpeedThreshold) {
+        const recoilBoost = drag.hadDeepAdhesion ? 1.38 : 1.0;
+        const pressureBoost = 1 + Math.min(0.45, b.mergeCount * 0.14);
+        const speedOver = effectiveSpeed - SPEED_SLOW_MAX;
+        const targetTail = clamp(
+          (TAIL_LEN_MIN + speedOver * 0.22) * recoilBoost * pressureBoost,
+          TAIL_LEN_MIN,
+          TAIL_LEN_MAX
+        );
+
+        b.tailLength = lerp(b.tailLength, targetTail, 1 - Math.exp(-dt * 24));
+
+        const calcMaxSplits = clamp(
+          Math.floor(1 + (speedOver / 150) + (b.r / 28) + b.mergeCount * 0.6),
+          1,
+          4
+        );
+        b.maxStrokeSplits = Math.max(b.maxStrokeSplits, calcMaxSplits);
+
+        const afterEdge = getFilmEdgeInfo(b.x, b.y);
+        if (b.tailLength > (b.r * 2) * TAIL_SPLIT_RATIO && b.strokeSplitCount < b.maxStrokeSplits) {
+          if (!(b.edgeRushActive && afterEdge.distToEdge < 26)) {
+            b.splitTimer += dt;
+            const interval = clamp(0.098 - (speedOver / 900) * 0.036 - b.mergeCount * 0.005, 0.06, 0.10);
+            if (b.splitTimer >= interval) {
+              b.splitTimer = 0;
+              if (splitDropFromTail(b, effectiveSpeed)) {
+                drag.hadDeepAdhesion = false;
+              }
+            }
+          }
+        }
+      } else {
+        b.tailLength = lerp(b.tailLength, 0, 1 - Math.exp(-dt * 16));
+        if (b.tailLength < 1.5) b.tailLength = 0;
+        b.splitTimer = 0;
+      }
+
+      b.moveStretch = clamp(effectiveSpeed / 420, 0, 0.16);
+      audio.updateSlide(effectiveSpeed, true, drag.contactTime, localGloss);
+
+      // フィルム縁到達判定
+      const exitCheck = getFilmEdgeInfo(b.x, b.y);
+      const exitThreshold = Math.max(7, b.r * 0.42);
+      if (exitCheck.distToEdge <= exitThreshold) {
+        const rushExit = b.edgeRushActive || effectiveSpeed > SPEED_EDGE_RUSH;
+        exitBubbleAtEdge(b, exitCheck, rushExit);
+      }
+    } else {
+      audio.updateSlide(0, false, 0, 0);
+    }
+
+    // 全気泡の個別更新
+    for (let i = bubbles.length - 1; i >= 0; i--) {
+      const b = bubbles[i];
+
+      if (b.appearDelay > 0) {
+        b.appearDelay = Math.max(0, b.appearDelay - dt);
+      }
+      if (b.filamentLife > 0) {
+        b.filamentLife = Math.max(0, b.filamentLife - dt);
+      }
+      if (b.parentCooldownTime > 0) {
+        b.parentCooldownTime = Math.max(0, b.parentCooldownTime - dt);
+      }
+
+      if (b !== drag.bubble) {
+        b.tailLength = lerp(b.tailLength, 0, 1 - Math.exp(-dt * 18));
+        if (b.tailLength < 1) b.tailLength = 0;
+        b.moveStretch = lerp(b.moveStretch, 0, 1 - Math.exp(-dt * 14));
+
+        // 単発タップ時の 4〜6 px 確実前進
+        if (b.tapAdvanceRem > 0.01) {
+          const step = Math.min(b.tapAdvanceRem, Math.max(0.8, b.tapAdvanceRem * (1 - Math.exp(-dt * 22))));
+          b.x += b.tapDirX * step;
+          b.y += b.tapDirY * step;
+          b.tapAdvanceRem -= step;
+          recordBubbleGlossTrail(b, 0.75);
+
+          const tapEdge = getFilmEdgeInfo(b.x, b.y);
+          if (tapEdge.distToEdge <= Math.max(7, b.r * 0.42)) {
+            exitBubbleAtEdge(b, tapEdge, false);
+            continue;
+          }
+        }
+
+        // 合体たわみ波で引き寄せられた微小速度の減衰更新
+        if (Math.abs(b.vx) > 0.05 || Math.abs(b.vy) > 0.05) {
+          b.x += b.vx * dt;
+          b.y += b.vy * dt;
+          const damp = Math.exp(-dt * 9.5);
+          b.vx *= damp;
+          b.vy *= damp;
+          const clamped = clampInsideFilm(b.x, b.y, Math.max(12, b.r * 0.55));
+          b.x = clamped.x;
+          b.y = clamped.y;
+          b.glossAnchorX = b.x;
+          b.glossAnchorY = b.y;
+        } else {
+          b.vx = 0;
+          b.vy = 0;
+        }
+      }
+
+      if (b.wobbleAmp > 0.001) {
+        b.wobblePhase += dt * 28;
+        b.wobbleAmp *= Math.exp(-dt * 6.5);
+        if (b.wobbleAmp < 0.0015) b.wobbleAmp = 0;
+      }
+    }
+
+    // 気泡同士の接触合体判定
+    let mergedAny = true;
+    let safetyIter = 0;
+    while (mergedAny && safetyIter < 16) {
+      mergedAny = false;
+      safetyIter++;
+      outer: for (let i = 0; i < bubbles.length; i++) {
+        const b1 = bubbles[i];
+        if (b1.appearDelay > 0.01) continue;
+        for (let j = i + 1; j < bubbles.length; j++) {
+          const b2 = bubbles[j];
+          if (b2.appearDelay > 0.01) continue;
+
+          if (
+            (b1.parentCooldownTime > 0 && b1.parentCooldownId === b2.id) ||
+            (b2.parentCooldownTime > 0 && b2.parentCooldownId === b1.id)
+          ) {
+            continue;
+          }
+
+          const dist = Math.hypot(b1.x - b2.x, b1.y - b2.y);
+          if (dist <= b1.r + b2.r - 0.5) {
+            mergeTwoBubbles(b1, b2, false);
+            mergedAny = true;
+            break outer;
+          }
+        }
+      }
+    }
+
+    // エフェクト配列の更新
+    for (let i = sweepWaves.length - 1; i >= 0; i--) {
+      const sw = sweepWaves[i];
+      sw.progress += dt * sw.speed;
+      if (sw.progress > 1.55) {
+        sweepWaves.splice(i, 1);
+      }
+    }
+
+    for (let i = prismParticles.length - 1; i >= 0; i--) {
+      const p = prismParticles[i];
+      p.age += dt;
+      if (p.age >= 0) {
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vx *= Math.exp(-dt * 3.4);
+        p.vy *= Math.exp(-dt * 3.4);
+      }
+      if (p.age >= p.life) {
+        prismParticles.splice(i, 1);
+      }
+    }
+
+    for (let i = 0; i < edgeGlows.length; i++) {
+      const eg = edgeGlows[i];
+      if (eg.flashPending) {
+        eg.flashDelay -= dt;
+        if (eg.flashDelay <= 0) {
+          eg.flashPending = false;
+          eg.flashEnergy = Math.max(eg.flashEnergy, 1.25);
+        }
+      }
+      if (eg.flashEnergy > 0) {
+        eg.flashEnergy = Math.max(0, eg.flashEnergy - dt * 2.6);
+      }
+    }
+
+    for (let i = ripples.length - 1; i >= 0; i--) {
+      const rp = ripples[i];
+      rp.age += dt;
+      if (rp.age >= rp.duration) {
+        ripples.splice(i, 1);
+      }
+    }
+
+    for (let i = convergeBeams.length - 1; i >= 0; i--) {
+      const cb = convergeBeams[i];
+      cb.age += dt;
+      if (cb.age >= cb.duration) {
+        convergeBeams.splice(i, 1);
+      }
+    }
+  }
+
+  // ============================================================================
+  // 10. 時間段階（経過時間4段階）の光学パラメータ算出
+  // ============================================================================
+  function getTimeLightingParams(tSec) {
+    let hazeFactor;
+    if (tSec <= 25) {
+      hazeFactor = lerp(0.10, 0.06, smoothstep(15, 25, tSec));
+    } else if (tSec <= 60) {
+      hazeFactor = lerp(0.055, 0.005, smoothstep(25, 60, tSec));
+    } else {
+      hazeFactor = 0.0;
+    }
+
+    const warmShift = smoothstep(45, 108, tSec);
+    const maturity = smoothstep(85, 130, tSec);
+    const contrastDepth = smoothstep(20, 115, tSec);
+
+    const sunR = 255;
+    const sunG = Math.round(lerp(248, 222, warmShift));
+    const sunB = Math.round(lerp(236, 174, warmShift));
+    const sunShiftPx = warmShift * 34 + maturity * 14;
+
+    return {
+      hazeFactor,
+      warmShift,
+      maturity,
+      contrastDepth,
+      sunR,
+      sunG,
+      sunB,
+      sunShiftPx
+    };
+  }
+
+  // ============================================================================
+  // 11. 描画レンダリング（文字・数字ゼロ、温かい木の机と透明感あるガラス表現）
+  // ============================================================================
+  function buildBubblePath(ctx2, b) {
+    const x = b.x;
+    const y = b.y;
+    const r = b.r;
+
+    if (b.tailLength <= 2.2) {
+      const wob = b.wobbleAmp * Math.sin(b.wobblePhase);
+      const isDragged = drag.bubble === b;
+      const domeAlign = isDragged ? smoothstep(0.15, 0.85, drag.contactTime) * 0.16 : 0;
+      const stretch = b.moveStretch + domeAlign + wob;
+      const angle = b.wobbleAmp > 0.02 ? b.wobbleAngle : Math.atan2(b.moveDirY, b.moveDirX);
+
+      const rx = r * (1 + stretch);
+      const ry = r / Math.sqrt(Math.max(0.7, 1 + stretch)) * 0.88;
+      ctx2.beginPath();
+      ctx2.ellipse(x, y, rx, ry, angle, 0, Math.PI * 2);
+      return;
+    }
+
+    const len = b.tailLength;
+    const dx = b.tailDirX;
+    const dy = b.tailDirY;
+    const px = -dy;
+    const py = dx;
+
+    const tipX = x + dx * len;
+    const tipY = y + dy * len;
+    const tipR = clamp(r * 0.30, 5.0, 12.5);
+
+    const pinchRatio = clamp(len / Math.max(14, r * 2 * TAIL_SPLIT_RATIO), 0, 1.25);
+    const neckWidth = lerp(r * 0.66, Math.max(3.2, tipR * 0.42), smoothstep(0.35, 1.08, pinchRatio));
+    const neckDist = len * 0.56;
+    const neckX = x + dx * neckDist;
+    const neckY = y + dy * neckDist;
+
+    const headAng = Math.atan2(dy, dx);
+
+    ctx2.beginPath();
+    ctx2.arc(x, y, r, headAng + Math.PI * 0.44, headAng - Math.PI * 0.44, false);
+
+    const hSide1X = x + Math.cos(headAng - Math.PI * 0.44) * r;
+    const hSide1Y = y + Math.sin(headAng - Math.PI * 0.44) * r;
+    const tSide1X = tipX - px * tipR;
+    const tSide1Y = tipY - py * tipR;
+
+    ctx2.bezierCurveTo(
+      hSide1X + dx * (neckDist * 0.42),
+      hSide1Y + dy * (neckDist * 0.42),
+      neckX - px * neckWidth,
+      neckY - py * neckWidth,
+      tSide1X,
+      tSide1Y
+    );
+
+    ctx2.arc(tipX, tipY, tipR, headAng - Math.PI * 0.5, headAng + Math.PI * 0.5, false);
+
+    const hSide2X = x + Math.cos(headAng + Math.PI * 0.44) * r;
+    const hSide2Y = y + Math.sin(headAng + Math.PI * 0.44) * r;
+    ctx2.bezierCurveTo(
+      neckX + px * neckWidth,
+      neckY + py * neckWidth,
+      hSide2X + dx * (neckDist * 0.42),
+      hSide2Y + dy * (neckDist * 0.42),
+      hSide2X,
+      hSide2Y
+    );
+    ctx2.closePath();
+  }
+
+  function drawSingleBubble(ctx2, b, lightParams) {
+    if (b.appearDelay > 0) return;
+
+    const x = b.x;
+    const y = b.y;
+    const r = b.r;
+    const isDragged = drag.bubble === b;
+    const contactT = isDragged ? drag.contactTime : 0;
+    const localGloss = sampleLocalGloss(x, y);
+
+    const glossRimBoost = 1.0 + localGloss * 0.55;
+    const pressRingBoost = isDragged ? (1.0 - smoothstep(0.0, 0.25, contactT)) * 0.42 + 0.18 : 0.0;
+
+    if (b.filamentLife > 0) {
+      const ft = b.filamentLife / 0.17;
+      ctx2.save();
+      ctx2.beginPath();
+      ctx2.moveTo(x, y);
+      ctx2.lineTo(lerp(x, b.filamentX, 0.55), lerp(y, b.filamentY, 0.55));
+      ctx2.lineWidth = Math.max(1.2, ft * 3.2);
+      ctx2.lineCap = 'round';
+      ctx2.strokeStyle = `rgba(225, 244, 255, ${(ft * 0.34).toFixed(3)})`;
+      ctx2.stroke();
+      ctx2.restore();
+    }
+
+    if (isDragged) {
+      const pressGrad = ctx2.createRadialGradient(x, y, r * 0.85, x, y, r + 18);
+      pressGrad.addColorStop(0, 'rgba(185, 222, 255, 0.07)');
+      pressGrad.addColorStop(0.5, 'rgba(5, 10, 18, 0.20)');
+      pressGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx2.fillStyle = pressGrad;
+      ctx2.beginPath();
+      ctx2.arc(x, y, r + 18, 0, Math.PI * 2);
+      ctx2.fill();
+    }
+
+    ctx2.save();
+    buildBubblePath(ctx2, b);
+
+    const domeThickness = 1 + Math.min(1.1, b.mergeCount * 0.24);
+    const bodyGrad = ctx2.createRadialGradient(
+      x - r * 0.26,
+      y - r * 0.28,
+      r * 0.06,
+      x,
+      y,
+      r * 1.08
+    );
+    const centerAlpha = clamp(0.055 * domeThickness, 0.05, 0.14);
+    const midAlpha = clamp(0.11 * domeThickness, 0.10, 0.24);
+    const edgeAlpha = clamp((0.29 + localGloss * 0.12) * Math.sqrt(domeThickness), 0.26, 0.52);
+
+    bodyGrad.addColorStop(0.0, `rgba(235, 247, 255, ${centerAlpha.toFixed(3)})`);
+    bodyGrad.addColorStop(0.62, `rgba(205, 232, 255, ${midAlpha.toFixed(3)})`);
+    bodyGrad.addColorStop(0.90, `rgba(225, 244, 255, ${(edgeAlpha * 0.85).toFixed(3)})`);
+    bodyGrad.addColorStop(1.0, `rgba(250, 254, 255, ${edgeAlpha.toFixed(3)})`);
+    ctx2.fillStyle = bodyGrad;
+    ctx2.fill();
+
+    ctx2.save();
+    ctx2.clip();
+
+    // 合体蓄積による薄膜干渉の淡い虹色リング（ニュートンリング 1〜4重）
+    const ringCount = clamp(b.mergeCount, 0, 4);
+    const interferenceClarity = (1.0 + lightParams.warmShift * 0.35 + lightParams.maturity * 0.25) * glossRimBoost;
+    const ringPalette = [
+      'rgba(168, 236, 255, ',
+      'rgba(236, 204, 255, ',
+      'rgba(255, 238, 196, ',
+      'rgba(186, 248, 236, '
+    ];
+
+    if (ringCount > 0) {
+      for (let k = 0; k < ringCount; k++) {
+        const inset = 3.2 + k * 3.4;
+        const rr = Math.max(3, r - inset);
+        const rAlpha = clamp((0.17 - k * 0.024) * interferenceClarity, 0.05, 0.34);
+        ctx2.beginPath();
+        ctx2.arc(x, y, rr, 0, Math.PI * 2);
+        ctx2.lineWidth = 1.35;
+        ctx2.strokeStyle = `${ringPalette[k % ringPalette.length]}${rAlpha.toFixed(3)})`;
+        ctx2.stroke();
+      }
+    } else {
+      const subtleA = clamp((0.10 + 0.09 * lightParams.warmShift) * glossRimBoost, 0, 0.20);
+      ctx2.beginPath();
+      ctx2.arc(x, y, Math.max(3, r - 2.6), 0, Math.PI * 2);
+      ctx2.lineWidth = 1.0;
+      ctx2.strokeStyle = `rgba(185, 236, 255, ${subtleA.toFixed(3)})`;
+      ctx2.stroke();
+      ctx2.beginPath();
+      ctx2.arc(x, y, Math.max(3, r - 5.6), 0, Math.PI * 2);
+      ctx2.lineWidth = 1.0;
+      ctx2.strokeStyle = `rgba(236, 204, 255, ${(subtleA * 0.8).toFixed(3)})`;
+      ctx2.stroke();
+    }
+
+    // 右下底面の澄んだコースティクス透過反射
+    const caustGrad = ctx2.createRadialGradient(
+      x + r * 0.34,
+      y + r * 0.36,
+      1,
+      x + r * 0.26,
+      y + r * 0.28,
+      r * 0.65
+    );
+    const caustAlpha = clamp(0.18 + b.mergeCount * 0.045 + localGloss * 0.08, 0.16, 0.42);
+    caustGrad.addColorStop(0.0, `rgba(235, 248, 255, ${caustAlpha.toFixed(3)})`);
+    caustGrad.addColorStop(1.0, 'rgba(210, 238, 255, 0)');
+    ctx2.fillStyle = caustGrad;
+    ctx2.beginPath();
+    ctx2.arc(x + r * 0.28, y + r * 0.28, r * 0.65, 0, Math.PI * 2);
+    ctx2.fill();
+
+    // 左上天頂の純白スペキュラハイライト
+    ctx2.beginPath();
+    ctx2.ellipse(
+      x - r * 0.34,
+      y - r * 0.36,
+      Math.max(2.2, r * 0.34),
+      Math.max(1.3, r * 0.16),
+      -Math.PI * 0.24,
+      0,
+      Math.PI * 2
+    );
+    const specGrad = ctx2.createLinearGradient(x - r * 0.6, y - r * 0.6, x - r * 0.1, y - r * 0.15);
+    specGrad.addColorStop(0, 'rgba(255, 255, 255, 0.88)');
+    specGrad.addColorStop(1, 'rgba(255, 255, 255, 0.16)');
+    ctx2.fillStyle = specGrad;
+    ctx2.fill();
+
+    if (b.mergeCount >= 1 || r >= 26) {
+      const depthOff = clamp(2.5 + b.mergeCount * 1.3, 2.5, 8.5);
+      ctx2.beginPath();
+      ctx2.ellipse(
+        x - r * 0.25 + depthOff * 0.35,
+        y - r * 0.24 + depthOff * 0.35,
+        Math.max(1.6, r * 0.20),
+        Math.max(0.9, r * 0.085),
+        -Math.PI * 0.24,
+        0,
+        Math.PI * 2
+      );
+      ctx2.fillStyle = `rgba(235, 248, 255, ${clamp(0.28 + b.mergeCount * 0.08, 0.28, 0.58).toFixed(3)})`;
+      ctx2.fill();
+    }
+
+    if (b.tailLength > 8) {
+      ctx2.beginPath();
+      ctx2.moveTo(x + b.tailDirX * (r * 0.4), y + b.tailDirY * (r * 0.4));
+      ctx2.lineTo(x + b.tailDirX * (b.tailLength * 0.86), y + b.tailDirY * (b.tailLength * 0.86));
+      ctx2.lineWidth = Math.max(1.2, r * 0.11);
+      ctx2.lineCap = 'round';
+      ctx2.strokeStyle = 'rgba(255, 255, 255, 0.30)';
+      ctx2.stroke();
+    }
+
+    ctx2.restore();
+
+    // 気泡メニスカス輪郭リング
+    buildBubblePath(ctx2, b);
+    const rimAlpha = clamp((0.46 + pressRingBoost) * glossRimBoost, 0.42, 0.96);
+    ctx2.lineWidth = isDragged ? 1.75 : 1.35;
+    ctx2.strokeStyle = `rgba(246, 252, 255, ${rimAlpha.toFixed(3)})`;
+    ctx2.stroke();
+
+    ctx2.restore();
+  }
+
+  function drawStarFlare(ctx2, x, y, radius, rCol, gCol, bCol, alpha) {
+    if (alpha <= 0.005) return;
+    ctx2.save();
+    const glow = ctx2.createRadialGradient(x, y, 0, x, y, radius * 2.4);
+    glow.addColorStop(0.0, `rgba(${rCol}, ${gCol}, ${bCol}, ${alpha.toFixed(3)})`);
+    glow.addColorStop(0.45, `rgba(${rCol}, ${gCol}, ${bCol}, ${(alpha * 0.38).toFixed(3)})`);
+    glow.addColorStop(1.0, `rgba(${rCol}, ${gCol}, ${bCol}, 0)`);
+    ctx2.fillStyle = glow;
+    ctx2.beginPath();
+    ctx2.arc(x, y, radius * 2.4, 0, Math.PI * 2);
+    ctx2.fill();
+
+    ctx2.strokeStyle = `rgba(255, 255, 255, ${(alpha * 0.85).toFixed(3)})`;
+    ctx2.lineWidth = 1.05;
+    const arm = radius * 2.8;
+    ctx2.beginPath();
+    ctx2.moveTo(x - arm, y);
+    ctx2.lineTo(x + arm, y);
+    ctx2.moveTo(x, y - arm);
+    ctx2.lineTo(x, y + arm);
+    ctx2.stroke();
+    ctx2.restore();
+  }
+
+  function renderScene() {
+    const dpr = currentDpr || 1;
+    const vw = canvas.width / dpr;
+    const vh = canvas.height / dpr;
+    const light = getTimeLightingParams(elapsedTime);
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    // 画面全体を温かい木のベース色で毎フレーム確実に初期化
+    ctx.fillStyle = '#b47c48';
+    ctx.fillRect(0, 0, vw, vh);
+
+    // 論理座標系 (1366 x 1024) へ中央フィット変換
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    // ------------------------------------------------------------------------
+    // 1. 温かい木の机（木目が見える茶色の机面 ＋ 薄く透ける斜光バンド 2本）
+    // ------------------------------------------------------------------------
+    ctx.drawImage(
+      deskCache,
+      -DESK_PAD,
+      -DESK_PAD,
+      LOGICAL_W + DESK_PAD * 2,
+      LOGICAL_H + DESK_PAD * 2
+    );
+
+    // 時間経過に伴う机の穏やかな温かみと陰影の深まり（机が暗く沈まないよう控えめに）
+    if (light.contrastDepth > 0.01) {
+      ctx.fillStyle = `rgba(48, 22, 6, ${(light.contrastDepth * 0.07).toFixed(3)})`;
+      ctx.fillRect(-DESK_PAD, -DESK_PAD, LOGICAL_W + DESK_PAD * 2, LOGICAL_H + DESK_PAD * 2);
+    }
+
+    // 窓辺から差し込む柔らかな斜光バンド 2本（木目がはっきり透けて見える薄い陽だまり）
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    const bandConfigs = [
+      { cx: 430 + light.sunShiftPx, halfW: 200, alpha: 0.048 + light.warmShift * 0.012 },
+      { cx: 915 + light.sunShiftPx * 1.15, halfW: 150, alpha: 0.038 + light.warmShift * 0.010 }
+    ];
+    for (let i = 0; i < SUNLIGHT_BANDS; i++) {
+      const bc = bandConfigs[i];
+      ctx.save();
+      ctx.translate(bc.cx, CENTER_Y);
+      ctx.rotate(-0.52 - light.warmShift * 0.045);
+      const bGrad = ctx.createLinearGradient(-bc.halfW, 0, bc.halfW, 0);
+      bGrad.addColorStop(0.0, `rgba(${light.sunR}, ${light.sunG}, ${light.sunB}, 0)`);
+      bGrad.addColorStop(0.32, `rgba(${light.sunR}, ${light.sunG}, ${light.sunB}, ${(bc.alpha * 0.6).toFixed(4)})`);
+      bGrad.addColorStop(0.5, `rgba(${light.sunR}, ${light.sunG}, ${light.sunB}, ${bc.alpha.toFixed(4)})`);
+      bGrad.addColorStop(0.68, `rgba(${light.sunR}, ${light.sunG}, ${light.sunB}, ${(bc.alpha * 0.6).toFixed(4)})`);
+      bGrad.addColorStop(1.0, `rgba(${light.sunR}, ${light.sunG}, ${light.sunB}, 0)`);
+      ctx.fillStyle = bGrad;
+      ctx.fillRect(-bc.halfW, -1200, bc.halfW * 2, 2400);
+      ctx.restore();
+    }
+    ctx.restore();
+
+    // ------------------------------------------------------------------------
+    // 拡充：机の花びら（気泡が抜けるたび風で揺れる）と全周ウェーブ
+    for (let i = 0; i < deskPetals.length; i++) {
+      const pt = deskPetals[i];
+      const sway = Math.sin(elapsedTime * 2.2 + pt.ph) * 0.12 + Math.sin(elapsedTime * 6.5 + pt.ph) * 0.55 * deskSway;
+      ctx.save(); ctx.translate(pt.x, pt.y); ctx.rotate(sway);
+      ctx.fillStyle = `rgba(${pt.c}, 0.85)`;
+      ctx.beginPath(); ctx.ellipse(0, 0, 16, 9, 0.6, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(7, -6, 12, 7, -0.4, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+    if (perimeterWave > 0) {
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 236, 170, ${(perimeterWave * 0.8).toFixed(3)})`;
+      ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.roundRect(FILM_X - 14, FILM_Y - 14, FILM_W + 28, FILM_H + 28, 44); ctx.stroke();
+      ctx.restore();
+    }
+
+    // 2. スマホ本体（濃淡3層のソフトドロップシャドウ ＋ 外周メタリックリム ＋ 黒ベゼル）
+    // ------------------------------------------------------------------------
+    ctx.drawImage(phoneBodyCache, 0, 0, LOGICAL_W, LOGICAL_H);
+
+    // ------------------------------------------------------------------------
+    // 3. スマホ画面＆保護フィルム有効領域 (960 x 480, R=36)
+    // ------------------------------------------------------------------------
+    ctx.save();
+    roundRectPath(ctx, FILM_X, FILM_Y, FILM_W, FILM_H, FILM_R);
+    ctx.clip();
+
+    // 電源オフの深い黒ガラス画面
+    const scrGrad = ctx.createLinearGradient(FILM_X, FILM_Y, FILM_X + FILM_W, FILM_Y + FILM_H);
+    const blkTop = Math.round(lerp(13, 6, light.contrastDepth));
+    const blkBot = Math.round(lerp(8, 3, light.contrastDepth));
+    scrGrad.addColorStop(0.0, `rgb(${blkTop}, ${blkTop + 3}, ${blkTop + 8})`);
+    scrGrad.addColorStop(0.5, `rgb(${blkBot + 2}, ${blkBot + 4}, ${blkBot + 7})`);
+    scrGrad.addColorStop(1.0, `rgb(${blkBot}, ${blkBot + 1}, ${blkBot + 4})`);
+    ctx.fillStyle = scrGrad;
+    ctx.fillRect(FILM_X, FILM_Y, FILM_W, FILM_H);
+
+    // ベース鏡面反射層（薄く透ける上品なガラス映り込み）
+    const mirrorStrength = clamp(baseGlossLevel * (1 + light.maturity * 0.25), 0.06, 1.25);
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+
+    const reflShift = light.sunShiftPx * 0.85;
+    const refl1 = ctx.createLinearGradient(FILM_X + 120 + reflShift, FILM_Y, FILM_X + 490 + reflShift, FILM_Y + FILM_H);
+    const rA1 = clamp(0.016 + mirrorStrength * 0.052, 0.016, 0.082);
+    refl1.addColorStop(0.0, `rgba(${light.sunR}, ${light.sunG}, ${light.sunB}, 0)`);
+    refl1.addColorStop(0.40, `rgba(${light.sunR}, ${light.sunG}, ${light.sunB}, ${(rA1 * 0.6).toFixed(4)})`);
+    refl1.addColorStop(0.50, `rgba(245, 250, 255, ${rA1.toFixed(4)})`);
+    refl1.addColorStop(0.60, `rgba(${light.sunR}, ${light.sunG}, ${light.sunB}, ${(rA1 * 0.55).toFixed(4)})`);
+    refl1.addColorStop(1.0, `rgba(${light.sunR}, ${light.sunG}, ${light.sunB}, 0)`);
+    ctx.fillStyle = refl1;
+    ctx.fillRect(FILM_X, FILM_Y, FILM_W, FILM_H);
+
+    const refl2 = ctx.createLinearGradient(FILM_X + 610 + reflShift, FILM_Y, FILM_X + 910 + reflShift, FILM_Y + FILM_H);
+    const rA2 = rA1 * 0.68;
+    refl2.addColorStop(0.0, 'rgba(210, 234, 255, 0)');
+    refl2.addColorStop(0.48, `rgba(230, 244, 255, ${rA2.toFixed(4)})`);
+    refl2.addColorStop(1.0, 'rgba(210, 234, 255, 0)');
+    ctx.fillStyle = refl2;
+    ctx.fillRect(FILM_X, FILM_Y, FILM_W, FILM_H);
+
+    // 蓄積された「密着グロス（軌跡の艶帯）」の合成：白いシミにならない透明感のある薄い光沢として合成
+    ctx.globalAlpha = clamp(0.28 + mirrorStrength * 0.12, 0.28, 0.42);
+    ctx.drawImage(glossCanvas, FILM_X, FILM_Y, FILM_W, FILM_H);
+    ctx.globalAlpha = 1.0;
+
+    // フィナーレ後のピカピカ完全鏡面の艶と余韻ハイライト
+    if (isFinaleTriggered) {
+      const sheenPulse = 0.85 + 0.15 * Math.sin(finaleElapsed * 1.6);
+      const fullMirror = ctx.createLinearGradient(FILM_X, FILM_Y, FILM_X + FILM_W * 0.85, FILM_Y + FILM_H);
+      fullMirror.addColorStop(0.0, `rgba(215, 238, 255, ${(0.095 * sheenPulse).toFixed(4)})`);
+      fullMirror.addColorStop(0.38, 'rgba(255, 255, 255, 0.02)');
+      fullMirror.addColorStop(0.68, `rgba(${light.sunR}, ${light.sunG}, ${light.sunB}, ${(0.08 * sheenPulse).toFixed(4)})`);
+      fullMirror.addColorStop(1.0, 'rgba(195, 228, 255, 0.055)');
+      ctx.fillStyle = fullMirror;
+      ctx.fillRect(FILM_X, FILM_Y, FILM_W, FILM_H);
+
+      if (mirrorHighlight.alpha > 0.005) {
+        const mx = mirrorHighlight.x;
+        const my = mirrorHighlight.y;
+        const ma = mirrorHighlight.alpha;
+        const mGrad = ctx.createRadialGradient(mx, my, 0, mx, my, 210);
+        mGrad.addColorStop(0.0, `rgba(245, 252, 255, ${(0.18 * ma).toFixed(4)})`);
+        mGrad.addColorStop(0.35, `rgba(205, 236, 255, ${(0.085 * ma).toFixed(4)})`);
+        mGrad.addColorStop(1.0, 'rgba(200, 230, 255, 0)');
+        ctx.fillStyle = mGrad;
+        ctx.fillRect(FILM_X, FILM_Y, FILM_W, FILM_H);
+      }
+    }
+    ctx.restore();
+
+    // 貼りたて特有の極微細な初期ヘイズ（経過0〜25秒 → 25〜60秒 → 60秒以降0%）
+    if (light.hazeFactor > 0.001) {
+      ctx.fillStyle = `rgba(232, 242, 252, ${(light.hazeFactor * 0.28).toFixed(4)})`;
+      ctx.fillRect(FILM_X, FILM_Y, FILM_W, FILM_H);
+    }
+
+    // 密着波紋
+    for (let i = 0; i < ripples.length; i++) {
+      const rp = ripples[i];
+      const t = clamp(rp.age / rp.duration, 0, 1);
+      const rad = lerp(rp.r0, rp.r1, 1 - Math.pow(1 - t, 2.2));
+      const a = rp.maxAlpha * (1 - t) * (1 - t);
+      ctx.beginPath();
+      ctx.arc(rp.x, rp.y, rad, 0, Math.PI * 2);
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = `rgba(215, 240, 255, ${a.toFixed(3)})`;
+      ctx.stroke();
+    }
+
+    // 気泡の描画
+    for (let i = 0; i < bubbles.length; i++) {
+      drawSingleBubble(ctx, bubbles[i], light);
+    }
+
+    // フィナーレ時のエッジグロウから中央への共鳴収束ビーム
+    if (convergeBeams.length > 0) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < convergeBeams.length; i++) {
+        const cb = convergeBeams[i];
+        const t = clamp(cb.age / cb.duration, 0, 1);
+        const headT = smoothstep(0, 0.75, t);
+        const tailT = smoothstep(0.2, 1.0, t);
+        const hx = lerp(cb.x0, cb.x1, headT);
+        const hy = lerp(cb.y0, cb.y1, headT);
+        const tx = lerp(cb.x0, cb.x1, tailT);
+        const ty = lerp(cb.y0, cb.y1, tailT);
+        const alpha = Math.sin(t * Math.PI) * 0.36;
+
+        const bGrad = ctx.createLinearGradient(tx, ty, hx, hy);
+        bGrad.addColorStop(0, 'rgba(200, 238, 255, 0)');
+        bGrad.addColorStop(1, `rgba(255, 255, 255, ${alpha.toFixed(3)})`);
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(hx, hy);
+        ctx.lineWidth = 2.0;
+        ctx.strokeStyle = bGrad;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 1粒抜けるたびに走る光沢スイープ帯（2〜3本）＆ フィナーレ大光沢ウェーブ（4波）
+    if (sweepWaves.length > 0) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < sweepWaves.length; i++) {
+        const sw = sweepWaves[i];
+        if (sw.progress < -0.15 || sw.progress > 1.35) continue;
+
+        const span = 1280;
+        const pos = (sw.progress - 0.5) * span;
+        const cx = CENTER_X + sw.dirX * pos;
+        const cy = CENTER_Y + sw.dirY * pos;
+        const hw = sw.width * 0.5;
+        const fade = Math.sin(clamp((sw.progress + 0.15) / 1.45, 0, 1) * Math.PI);
+        const a = sw.alpha * fade * (1 + light.maturity * 0.16);
+
+        const g = ctx.createLinearGradient(
+          cx - sw.dirX * hw,
+          cy - sw.dirY * hw,
+          cx + sw.dirX * hw,
+          cy + sw.dirY * hw
+        );
+        g.addColorStop(0.0, 'rgba(205, 236, 255, 0)');
+        g.addColorStop(0.36, `rgba(215, 242, 255, ${(a * 0.48).toFixed(3)})`);
+        g.addColorStop(0.50, `rgba(255, 255, 255, ${a.toFixed(3)})`);
+        g.addColorStop(0.64, `rgba(${light.sunR}, ${light.sunG}, 255, ${(a * 0.45).toFixed(3)})`);
+        g.addColorStop(1.0, 'rgba(205, 236, 255, 0)');
+
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(Math.atan2(sw.dirY, sw.dirX));
+        ctx.fillStyle = g;
+        ctx.fillRect(-hw, -800, sw.width, 1600);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    // きらめく微細プリズム光粒子（抜けるたび24個 ／ フィナーレ96個）
+    if (prismParticles.length > 0) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < prismParticles.length; i++) {
+        const p = prismParticles[i];
+        if (p.age < 0) continue;
+        const t = clamp(p.age / p.life, 0, 1);
+        const env = Math.sin(t * Math.PI);
+        const twinkle = 0.65 + 0.35 * Math.sin(p.age * 22 + p.twinklePhase);
+        const alpha = clamp(env * twinkle * 0.92, 0, 1);
+        drawStarFlare(ctx, p.x, p.y, p.size * (0.7 + env * 0.5), p.r, p.g, p.b, alpha);
+      }
+      ctx.restore();
+    }
+
+    ctx.restore(); // フィルムクリップ解除
+
+    // ------------------------------------------------------------------------
+    // 4. 保護フィルム外周の透明ガラス面取りハイライト (幅 1.5 px) と エッジグロウ結晶
+    // ------------------------------------------------------------------------
+    ctx.save();
+    roundRectPath(ctx, FILM_X, FILM_Y, FILM_W, FILM_H, FILM_R);
+    const chamferGrad = ctx.createLinearGradient(FILM_X, FILM_Y, FILM_X + FILM_W, FILM_Y + FILM_H);
+    const chBoost = isFinaleTriggered ? 1.35 : (1.0 + baseGlossLevel * 0.3);
+    chamferGrad.addColorStop(0.0, `rgba(235, 248, 255, ${clamp(0.56 * chBoost, 0, 0.92).toFixed(3)})`);
+    chamferGrad.addColorStop(0.45, `rgba(180, 220, 250, ${clamp(0.26 * chBoost, 0, 0.58).toFixed(3)})`);
+    chamferGrad.addColorStop(0.8, `rgba(215, 238, 255, ${clamp(0.38 * chBoost, 0, 0.72).toFixed(3)})`);
+    chamferGrad.addColorStop(1.0, `rgba(165, 208, 245, ${clamp(0.30 * chBoost, 0, 0.62).toFixed(3)})`);
+    ctx.lineWidth = FILM_CHAMFER_W;
+    ctx.strokeStyle = chamferGrad;
+    ctx.stroke();
+
+    // フィルム四辺の縁に宿る「エッジグロウ（抜け光の結晶）」の描画（長さ 24〜56 px）
+    if (edgeGlows.length > 0) {
+      ctx.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < edgeGlows.length; i++) {
+        const eg = edgeGlows[i];
+        const flash = eg.flashEnergy;
+        const baseI = clamp(eg.intensity * 0.42 + flash * 0.68, 0.25, 1.0);
+
+        const lGrad = ctx.createLinearGradient(eg.x1, eg.y1, eg.x2, eg.y2);
+        lGrad.addColorStop(0.0, 'rgba(195, 238, 255, 0)');
+        lGrad.addColorStop(0.5, `rgba(245, 252, 255, ${baseI.toFixed(3)})`);
+        lGrad.addColorStop(1.0, 'rgba(195, 238, 255, 0)');
+
+        ctx.beginPath();
+        ctx.moveTo(eg.x1, eg.y1);
+        ctx.quadraticCurveTo(eg.x, eg.y, eg.x2, eg.y2);
+        ctx.lineWidth = 2.0 + flash * 2.2;
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = lGrad;
+        ctx.stroke();
+
+        const coreSize = 1.9 + Math.min(1.6, eg.intensity * 0.55) + flash * 2.1;
+        drawStarFlare(ctx, eg.x, eg.y, coreSize, 230, 248, 255, clamp(0.48 + flash * 0.52, 0, 1));
+      }
+    }
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  // ============================================================================
+  // 12. アニメーションループ駆動
+  // ============================================================================
+  let lastFrameTime = performance.now();
+
+  function tick(nowMs) {
+    const rawDt = (nowMs - lastFrameTime) * 0.001;
+    lastFrameTime = nowMs;
+    const dt = clamp(rawDt, 0.001, 0.05);
+
+    updateSimulation(dt, nowMs * 0.001);
+    renderScene();
+    requestAnimationFrame(tick);
+  }
+
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
