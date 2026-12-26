@@ -1,0 +1,2059 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<style>
+  * {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #1e1c1a;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('stage');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  let W = window.innerWidth;
+  let H = window.innerHeight;
+  let DPR = Math.min(window.devicePixelRatio || 1, 2);
+
+  function resize() {
+    W = window.innerWidth;
+    H = window.innerHeight;
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(W * DPR);
+    canvas.height = Math.floor(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // 乱数シード固定（再現性のある美しい商店街配置）
+  let seed = 20260415;
+  function rand() {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  }
+  function randRange(min, max) {
+    return min + rand() * (max - min);
+  }
+
+  // 定数（単位 u = 1.0 画面幅 W）
+  const TOTAL_DISTANCE_U = 6.0;
+  const DOGEZA_WIDTH_U = 1 / 6; // 画面幅の1/6固定
+  const DRAG_THRESHOLD_U = 1 / 20; // 画面幅の1/20以上
+  const TRIGGER_DIST_U = 0.25; // 画面幅の1/4以内
+  const SLIDE_DURATION = 1.2; // 約1.2秒
+  const FINAL_SLIDE_DURATION = 1.38; // 終着時は静かに減速
+
+  // 状態管理
+  let dogezaU = 0.0;
+  let prevDogezaU = 0.0;
+  let slideCount = 0;
+  let isSliding = false;
+  let slideStartTime = 0;
+  let slideStartU = 0;
+  let slideTargetU = 0;
+  let currentSpeedU = 0;
+  let globalTime = 0;
+  let lastFrameTime = performance.now();
+  let lastJumpTriggerTime = -999;
+  let idleTimer = 0;
+
+  // ポインタ入力状態
+  let pointerActive = false;
+  let pointerId = null;
+  let dragStartX = 0;
+  let dragCurrentX = 0;
+  let pushCharge = 0;
+
+  // =========================================================
+  // 1. 商店街の店舗 48軒（左右＝奥側24軒・手前側24軒、画面1枚あたり各4軒）
+  // =========================================================
+  const SHOP_THEMES = [
+    { awning1: '#2e7d47', awning2: '#f4f1ea', wall: '#e8dfc8', noren: '#255c36', signBg: '#fff8e7', signIcon: 'fruit', signColor: '#e04f33' },
+    { awning1: '#245b8a', awning2: '#e9f2f7', wall: '#dce4ea', noren: '#1b4468', signBg: '#eef7fc', signIcon: 'fish', signColor: '#2274a5' },
+    { awning1: '#b83b2a', awning2: '#f7efe6', wall: '#eadbc8', noren: '#8f291c', signBg: '#fff5eb', signIcon: 'dango', signColor: '#d96b83' },
+    { awning1: '#5a9352', awning2: '#fdf7f2', wall: '#ebe5d5', noren: '#e07a90', signBg: '#fff9fb', signIcon: 'flower', signColor: '#e35d78' },
+    { awning1: '#b57435', awning2: '#fbf3e4', wall: '#e9dcc9', noren: '#7d4c20', signBg: '#fff6e5', signIcon: 'bread', signColor: '#c98236' },
+    { awning1: '#496b41', awning2: '#ece8dc', wall: '#dfd9c8', noren: '#365230', signBg: '#f4f2e8', signIcon: 'tea', signColor: '#4e7a44' },
+    { awning1: '#d49b27', awning2: '#fcf8ee', wall: '#eee4d0', noren: '#3b5978', signBg: '#fffbed', signIcon: 'ribbon', signColor: '#d9534f' },
+    { awning1: '#7a3b2e', awning2: '#e8dfd5', wall: '#ded2c3', noren: '#28364a', signBg: '#fcf3ea', signIcon: 'lantern', signColor: '#d63e2a' }
+  ];
+
+  const shops = [];
+  for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
+    const side = sideIdx === 0 ? -1 : 1; // -1: 奥側(北), 1: 手前側(南)
+    for (let k = 0; k < 24; k++) {
+      const uStart = k * 0.25;
+      const theme = SHOP_THEMES[(k * 3 + sideIdx * 5) % SHOP_THEMES.length];
+      shops.push({
+        side,
+        index: k,
+        uStart,
+        uCenter: uStart + 0.125,
+        widthU: 0.25,
+        theme,
+        norenPanels: (k % 2 === 0) ? 4 : 3,
+        passedTime: -999
+      });
+    }
+  }
+
+  // =========================================================
+  // 2. 路上の目印（植木鉢30個、立て看板24個、駐輪した自転車12台）
+  // =========================================================
+  const pots = [];
+  for (let k = 0; k < 30; k++) {
+    const side = (k % 2 === 0) ? -1 : 1;
+    const u = 0.08 + k * (5.84 / 29);
+    pots.push({
+      type: 'pot',
+      u,
+      side,
+      leafCount: 7 + (k % 3),
+      hueShift: (k * 17) % 30 - 15,
+      passedTime: -999
+    });
+  }
+
+  const signboards = [];
+  const BOARD_SHAPES = ['circle', 'triangle', 'cup', 'leaf', 'diamond', 'doubleCircle'];
+  const BOARD_COLORS = ['#d9534f', '#2b7a78', '#e08e26', '#3f6a9c', '#6a994e', '#9b5de5'];
+  for (let k = 0; k < 24; k++) {
+    const side = (k % 2 === 0) ? 1 : -1;
+    const u = 0.14 + k * (5.76 / 23);
+    signboards.push({
+      type: 'board',
+      u,
+      side,
+      boardColor: BOARD_COLORS[k % BOARD_COLORS.length],
+      shape: BOARD_SHAPES[k % BOARD_SHAPES.length]
+    });
+  }
+
+  const bicycles = [];
+  const BIKE_COLORS = ['#3d6b8c', '#a83c32', '#4c7a57', '#d49a35', '#555b66', '#76949f'];
+  for (let k = 0; k < 12; k++) {
+    const side = (k % 2 === 0) ? -1 : 1;
+    const u = 0.27 + k * (5.50 / 11);
+    bicycles.push({
+      type: 'bike',
+      u,
+      side,
+      frameColor: BIKE_COLORS[k % BIKE_COLORS.length],
+      angleDir: side === -1 ? 1 : -1
+    });
+  }
+
+  // 同サイドの路上設置物が重ならないように微調整
+  function separateProps() {
+    const all = [...pots, ...signboards, ...bicycles];
+    for (let side of [-1, 1]) {
+      const list = all.filter(p => p.side === side).sort((a, b) => a.u - b.u);
+      for (let iter = 0; iter < 4; iter++) {
+        for (let i = 1; i < list.length; i++) {
+          const minGap = (list[i].type === 'bike' || list[i - 1].type === 'bike') ? 0.068 : 0.048;
+          const diff = list[i].u - list[i - 1].u;
+          if (diff < minGap) {
+            const push = (minGap - diff) * 0.5;
+            list[i - 1].u = Math.max(0.04, list[i - 1].u - push);
+            list[i].u = Math.min(6.12, list[i].u + push);
+          }
+        }
+      }
+    }
+  }
+  separateProps();
+
+  // =========================================================
+  // 3. 第3段階の路上紙片（舞い上がり演出用）& 落下物（最大15個蓄積）
+  // =========================================================
+  const roadPapers = [];
+  for (let k = 0; k < 54; k++) {
+    const u = 3.02 + (k / 53) * 1.46 + randRange(-0.012, 0.012);
+    const laneOffsetRatio = randRange(-0.22, 0.22);
+    roadPapers.push({
+      u: Math.min(4.48, Math.max(3.01, u)),
+      yRatio: laneOffsetRatio,
+      size: randRange(0.75, 1.25),
+      rot: randRange(0, Math.PI * 2),
+      rotSpeed: randRange(-9, 9),
+      driftU: randRange(0.04, 0.13),
+      driftSide: (k % 2 === 0 ? -1 : 1) * randRange(0.04, 0.11),
+      tint: k % 4 === 0 ? '#fff6e0' : (k % 3 === 0 ? '#eef5fa' : '#ffffff'),
+      passedTime: -999
+    });
+  }
+
+  // 溜まるもの③「落下物」（最大15個）
+  const droppedItems = [];
+
+  // =========================================================
+  // 4. 通行人 60人（各段階15人 × 4段階 = 60人）
+  // =========================================================
+  const CLOTH_PALETTE = [
+    '#4a6fa5', '#c95d47', '#588b66', '#d49a38', '#7b5e8a',
+    '#3d828a', '#b85b73', '#6b7a47', '#cc7839', '#57687c'
+  ];
+  const PANTS_PALETTE = ['#2f3640', '#4a4238', '#38495c', '#59524c', '#2c3a35'];
+  const HAIR_PALETTE = ['#262220', '#3d2f28', '#1d1c1e', '#59483e', '#6e6a66'];
+  const BAG_PALETTE = ['#f2eadc', '#e68a4e', '#76a87b', '#df6b64', '#6d9dc5'];
+  const HAT_TYPES = ['straw', 'cap', 'beret'];
+
+  const pedestrians = [];
+  for (let stage = 1; stage <= 4; stage++) {
+    for (let j = 0; j < 15; j++) {
+      const idx = (stage - 1) * 15 + j;
+      let u;
+      if (stage === 1) {
+        u = 0.25 + (j / 14) * (1.48 - 0.25);
+      } else if (stage === 2) {
+        u = 1.58 + (j / 14) * (2.98 - 1.58);
+      } else if (stage === 3) {
+        u = 3.08 + (j / 14) * (4.48 - 3.08);
+      } else {
+        if (j < 14) {
+          u = 4.58 + (j / 13) * (5.88 - 4.58);
+        } else {
+          // 60人目（最後の通行人）：終着地点のすぐ前でゆっくり退いて道を譲る
+          u = 6.035;
+        }
+      }
+
+      const jumpDir = (idx % 2 === 0) ? -1 : 1; // -1: 奥へ飛び退く, 1: 手前へ飛び退く
+      const startYOffset = -jumpDir * randRange(0.004, 0.018); // 滑走ラインのど真ん中付近に立っている
+
+      // 第3段階の15人はそれぞれ1個ずつ落下物アイテムを持つ（計15個）
+      let carryType = 'bag';
+      let hatType = null;
+      if (stage === 3) {
+        if (j % 3 === 0) {
+          hatType = HAT_TYPES[(j / 3) % HAT_TYPES.length | 0];
+          carryType = 'hat_drop';
+        } else if (j % 3 === 1) {
+          carryType = 'bag_drop';
+        } else {
+          hatType = (j % 2 === 0) ? 'cap' : null;
+          carryType = 'papers_drop';
+        }
+      } else if (stage === 4) {
+        carryType = (j % 3 === 0) ? 'bag' : 'none';
+      }
+
+      pedestrians.push({
+        idx,
+        stage,
+        isLast: idx === 59,
+        baseU: u,
+        u,
+        jumpDir,
+        startYOffset,
+        currYOffset: startYOffset, // W単位ではなくH比率/W計算でフレームごとに解決
+        jumpProgress: 0,
+        state: 'IDLE', // IDLE -> BRACE -> JUMPING -> REACT -> LINED_UP
+        stateTime: 0,
+        braceTime: 0,
+        jumpedAtTime: -999,
+        walkPhase: randRange(0, Math.PI * 2),
+        isWalker: stage === 1 ? (j % 2 === 0) : (stage < 4 ? true : (j % 3 === 0 && idx !== 59)),
+        facingLeft: (j % 2 === 1),
+        lookBackTimer: randRange(0, 3.0),
+        clothColor: CLOTH_PALETTE[idx % CLOTH_PALETTE.length],
+        pantsColor: PANTS_PALETTE[idx % PANTS_PALETTE.length],
+        hairColor: HAIR_PALETTE[idx % HAIR_PALETTE.length],
+        hairStyle: idx % 4,
+        bagColor: BAG_PALETTE[idx % BAG_PALETTE.length],
+        hatType,
+        hasHat: hatType !== null,
+        hasBag: carryType === 'bag' || carryType === 'bag_drop',
+        dropKind: stage === 3 ? carryType : null,
+        hasDropped: false
+      });
+    }
+  }
+
+  // =========================================================
+  // 5. スピードライン管理（第3段階以降）
+  // =========================================================
+  const speedLines = [];
+  for (let i = 0; i < 26; i++) {
+    speedLines.push({
+      x: randRange(0, 1),
+      yBand: i < 13 ? randRange(0.03, 0.24) : randRange(0.76, 0.97),
+      len: randRange(0.12, 0.34),
+      speed: randRange(1.8, 3.4),
+      alpha: randRange(0.25, 0.65),
+      thick: randRange(1.2, 2.8)
+    });
+  }
+
+  // =========================================================
+  // 6. 入力イベント（iPadタッチ・ドラッグのみ）
+  // =========================================================
+  function onPointerDown(e) {
+    if (isSliding || slideCount >= 6) return;
+    if (pointerActive) return;
+    pointerActive = true;
+    pointerId = e.pointerId;
+    dragStartX = e.clientX;
+    dragCurrentX = e.clientX;
+    pushCharge = 0;
+  }
+
+  function onPointerMove(e) {
+    if (!pointerActive || e.pointerId !== pointerId) return;
+    if (isSliding || slideCount >= 6) {
+      pointerActive = false;
+      pushCharge = 0;
+      return;
+    }
+    dragCurrentX = e.clientX;
+    const dx = dragCurrentX - dragStartX;
+    const thresholdPx = W * DRAG_THRESHOLD_U;
+    pushCharge = Math.max(0, Math.min(1, dx / thresholdPx));
+
+    if (dx >= thresholdPx) {
+      triggerSlide();
+      pointerActive = false;
+      pointerId = null;
+      pushCharge = 0;
+    }
+  }
+
+  function onPointerUp(e) {
+    if (!pointerActive || e.pointerId !== pointerId) return;
+    const dx = e.clientX - dragStartX;
+    if (!isSliding && slideCount < 6 && dx >= W * DRAG_THRESHOLD_U) {
+      triggerSlide();
+    }
+    pointerActive = false;
+    pointerId = null;
+    pushCharge = 0;
+  }
+
+  canvas.addEventListener('pointerdown', onPointerDown, { passive: false });
+  window.addEventListener('pointermove', onPointerMove, { passive: false });
+  window.addEventListener('pointerup', onPointerUp, { passive: false });
+  window.addEventListener('pointercancel', onPointerUp, { passive: false });
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+  function triggerSlide() {
+    if (isSliding || slideCount >= 6) return;
+    isSliding = true;
+    slideCount += 1;
+    slideStartTime = globalTime;
+    slideStartU = dogezaU;
+    slideTargetU = slideCount * 1.0;
+    idleTimer = 0;
+  }
+
+  // =========================================================
+  // 7. カメラと段階パラメータ計算
+  // =========================================================
+  function smoothstep(edge0, edge1, x) {
+    const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+    return t * t * (3 - 2 * t);
+  }
+
+  function getCameraU(currDogezaU) {
+    // 初期状態は左端（screenU = 0.13）、滑走が進むと後方の滑走痕・通行人の列と前方の連鎖が両方見える位置（0.38）へ、終着では0.58へ
+    const shiftMid = smoothstep(0.0, 1.6, currDogezaU);
+    const shiftEnd = smoothstep(4.8, 6.0, currDogezaU);
+    const screenU = 0.13 + shiftMid * 0.25 + shiftEnd * 0.20;
+    return currDogezaU - screenU;
+  }
+
+  // =========================================================
+  // 8. 更新ロジック（物理・連鎖・蓄積）
+  // =========================================================
+  function update(dt) {
+    globalTime += dt;
+    prevDogezaU = dogezaU;
+
+    if (isSliding) {
+      const dur = (slideCount === 6) ? FINAL_SLIDE_DURATION : SLIDE_DURATION;
+      const elapsed = globalTime - slideStartTime;
+      const t = Math.min(1.0, elapsed / dur);
+      // 猛スピードの飛び出しからツルーッと気持ちよく減速するイージング
+      const ease = (slideCount === 6)
+        ? 1 - Math.pow(1 - t, 3.4)
+        : 1 - Math.pow(1 - t, 2.85);
+      dogezaU = slideStartU + (slideTargetU - slideStartU) * ease;
+      currentSpeedU = (dogezaU - prevDogezaU) / Math.max(dt, 0.0001);
+
+      if (t >= 1.0) {
+        dogezaU = slideTargetU;
+        currentSpeedU = 0;
+        isSliding = false;
+      }
+    } else {
+      currentSpeedU = 0;
+      idleTimer += dt;
+    }
+
+    // 風の連鎖：通過時刻の記録（のれん -> 0.1秒後に植木鉢の葉 -> 0.1秒後に紙片）
+    if (dogezaU > prevDogezaU) {
+      const frontPrev = prevDogezaU + DOGEZA_WIDTH_U * 0.35;
+      const frontCurr = dogezaU + DOGEZA_WIDTH_U * 0.35;
+
+      for (let i = 0; i < shops.length; i++) {
+        const s = shops[i];
+        if (s.uCenter >= 1.5 && frontPrev < s.uCenter && frontCurr >= s.uCenter) {
+          s.passedTime = globalTime;
+        }
+      }
+      for (let i = 0; i < pots.length; i++) {
+        const p = pots[i];
+        if (p.u >= 3.0 && frontPrev < p.u && frontCurr >= p.u) {
+          p.passedTime = globalTime;
+        }
+      }
+      for (let i = 0; i < roadPapers.length; i++) {
+        const rp = roadPapers[i];
+        if (rp.u >= 3.0 && rp.u < 4.5 && frontPrev < rp.u && frontCurr >= rp.u) {
+          rp.passedTime = globalTime;
+        }
+      }
+    }
+
+    // 通行人60人の更新と「1人ずつ飛び退く」＋「身構えの伝播」
+    let jumpedThisFrame = false;
+    const dogezaFrontU = dogezaU + DOGEZA_WIDTH_U * 0.5;
+
+    for (let i = 0; i < pedestrians.length; i++) {
+      const p = pedestrians[i];
+      p.stateTime += dt;
+
+      if (p.state === 'IDLE') {
+        // 段階ごとの歩行仕草
+        if (p.isWalker) {
+          const walkFreq = p.stage === 1 ? 2.4 : (p.stage === 2 ? 5.2 : (p.stage === 3 ? 6.4 : 2.2));
+          const walkAmp = p.stage === 1 ? 0.008 : 0.014;
+          p.walkPhase += dt * walkFreq;
+          const offset = Math.sin(p.walkPhase) * walkAmp;
+          p.u = p.baseU + offset;
+          p.facingLeft = Math.cos(p.walkPhase) < 0;
+        }
+        if (p.stage === 2) {
+          p.lookBackTimer += dt;
+          if (p.lookBackTimer > 1.6) {
+            p.facingLeft = !p.facingLeft;
+            p.lookBackTimer = 0;
+          }
+        }
+
+        // 前の通行人Aが飛び退いた直後（0.045秒後）に次の通行人Bが振り返って身構える連鎖
+        if (i > 0) {
+          const prevPed = pedestrians[i - 1];
+          if (prevPed.state !== 'IDLE' && (globalTime - prevPed.jumpedAtTime) >= 0.045) {
+            p.state = 'BRACE';
+            p.stateTime = 0;
+            p.facingLeft = true;
+            p.u = p.baseU;
+          }
+        }
+      }
+
+      // 飛び退き判定：手前 1/4画面幅（0.25u）以内に近づいた時、必ず1人ずつ順番に飛び退く
+      if (p.state === 'IDLE' || p.state === 'BRACE') {
+        const prevCleared = (i === 0) || (pedestrians[i - 1].state !== 'IDLE' && pedestrians[i - 1].state !== 'BRACE');
+        const distToPed = p.baseU - dogezaU;
+        const distFromFront = p.baseU - dogezaFrontU;
+        const triggerThreshold = p.isLast ? 0.30 : TRIGGER_DIST_U;
+        const minInterval = distFromFront < 0.11 ? 0.018 : 0.048;
+
+        if (
+          prevCleared &&
+          !jumpedThisFrame &&
+          distToPed <= triggerThreshold &&
+          (globalTime - lastJumpTriggerTime >= minInterval)
+        ) {
+          p.state = 'JUMPING';
+          p.stateTime = 0;
+          p.jumpedAtTime = globalTime;
+          p.u = p.baseU;
+          p.facingLeft = true;
+          lastJumpTriggerTime = globalTime;
+          jumpedThisFrame = true;
+
+          // 第3段階：飛び退きながら帽子や買い物袋・紙片を落とす（最大15個蓄積）
+          if (p.stage === 3 && p.dropKind && !p.hasDropped && droppedItems.length < 15) {
+            p.hasDropped = true;
+            let itemVisual = 'bag';
+            let itemColor = p.bagColor;
+            if (p.dropKind === 'hat_drop') {
+              itemVisual = p.hatType || 'straw';
+              p.hasHat = false;
+            } else if (p.dropKind === 'bag_drop') {
+              itemVisual = 'bag';
+              p.hasBag = false;
+            } else {
+              itemVisual = 'papers';
+              if (p.hatType) p.hasHat = false;
+            }
+            droppedItems.push({
+              u: p.u + randRange(-0.015, 0.025),
+              dir: p.jumpDir,
+              startOffset: p.startYOffset,
+              targetSideDistW: randRange(0.095, 0.135), // 通路の端（滑走ライン外）に残る
+              visual: itemVisual,
+              color: itemColor,
+              bornTime: globalTime,
+              rot: randRange(-0.5, 0.5)
+            });
+          }
+        }
+      }
+
+      // JUMPING 更新
+      if (p.state === 'JUMPING') {
+        const jumpDur = p.isLast ? 0.78 : (p.stage === 1 || p.stage === 4 ? 0.22 : 0.26);
+        const t = Math.min(1.0, p.stateTime / jumpDur);
+        p.jumpProgress = p.isLast ? smoothstep(0, 1, t) : (1 - Math.pow(1 - t, 2.2));
+
+        if (t >= 1.0) {
+          p.jumpProgress = 1.0;
+          p.state = 'REACT';
+          p.stateTime = 0;
+        }
+      }
+
+      // REACT（着地後の段階別アクション） -> LINED_UP（列への蓄積）
+      if (p.state === 'REACT') {
+        const reactDur = p.stage === 2 ? 0.52 : (p.stage === 3 ? 0.65 : (p.stage === 4 ? 0.85 : 0.35));
+        if (p.stateTime >= reactDur) {
+          p.state = 'LINED_UP';
+          p.stateTime = 0;
+        }
+      }
+    }
+  }
+
+  function getJumpedCount() {
+    let count = 0;
+    for (let i = 0; i < pedestrians.length; i++) {
+      const st = pedestrians[i].state;
+      if (st === 'JUMPING' || st === 'REACT' || st === 'LINED_UP') count++;
+    }
+    return count;
+  }
+
+  // =========================================================
+  // 9. 描画ヘルパー＆各要素のレンダリング（文字・数字ゼロ！）
+  // =========================================================
+  function uToScreenX(u, camU) {
+    return (u - camU) * W;
+  }
+
+  // 段階4の夕日係数（x=4.5以降で暖色の光が差し込む）
+  function getSunsetFactor() {
+    return smoothstep(4.35, 5.15, dogezaU);
+  }
+
+  // 通りの地面・石畳描画
+  function drawStreetBackground(camU, sunset) {
+    // 全面ベース（店舗の隙間や画面端で黒い未描画領域が出ないように先に埋める）
+    ctx.fillStyle = '#49423c';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#8a7a68';
+    ctx.fillRect(0, H * 0.815, W, H * 0.185);
+    // 遠景の空（画面最上部）
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, H * 0.2);
+    if (sunset > 0.01) {
+      skyGrad.addColorStop(0, lerpColor('#9ec5e0', '#e8834a', sunset));
+      skyGrad.addColorStop(1, lerpColor('#d8e8f2', '#f7c57c', sunset));
+    } else {
+      skyGrad.addColorStop(0, '#9ec5e0');
+      skyGrad.addColorStop(1, '#d8e8f2');
+    }
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, 0, W, H * 0.2);
+
+    // 商店街の大通りベース（y = 0.18H 〜 0.82H）
+    const roadTop = H * 0.18;
+    const roadBot = H * 0.82;
+    const roadGrad = ctx.createLinearGradient(0, roadTop, 0, roadBot);
+    roadGrad.addColorStop(0, lerpColor('#c9c0b1', '#cfa885', sunset * 0.45));
+    roadGrad.addColorStop(0.22, lerpColor('#dcd4c6', '#e3be98', sunset * 0.45));
+    roadGrad.addColorStop(0.5, lerpColor('#e7dfd2', '#edd0ad', sunset * 0.45));
+    roadGrad.addColorStop(0.78, lerpColor('#d9d1c3', '#e0ba94', sunset * 0.45));
+    roadGrad.addColorStop(1, lerpColor('#c2b8a8', '#c89f7c', sunset * 0.45));
+    ctx.fillStyle = roadGrad;
+    ctx.fillRect(0, roadTop, W, roadBot - roadTop);
+
+    // 中央メイン石畳レーン（滑走路を美しく引き立てる化粧舗装帯）
+    const laneTop = H * 0.41;
+    const laneBot = H * 0.59;
+    ctx.fillStyle = lerpColor('#efe8dc', '#f5dab8', sunset * 0.5);
+    ctx.fillRect(0, laneTop, W, laneBot - laneTop);
+
+    // 路肩の側溝ライン（奥側・手前側）
+    const gutterNorthY = H * 0.235;
+    const gutterSouthY = H * 0.765;
+    ctx.fillStyle = '#aba293';
+    ctx.fillRect(0, gutterNorthY, W, 4);
+    ctx.fillRect(0, gutterSouthY - 4, W, 4);
+
+    // 中央レーンの縁石帯
+    ctx.fillStyle = '#cfc5b4';
+    ctx.fillRect(0, laneTop - 3, W, 3);
+    ctx.fillRect(0, laneBot, W, 3);
+
+    // 石畳のタイル目地（斜め上見下ろしの奥行き感＋スクロール速度感の基準）
+    const tileStepU = 0.0625; // 1画面に16列の目地
+    const startTileIdx = Math.floor((camU - 0.1) / tileStepU);
+    const endTileIdx = Math.ceil((camU + 1.15) / tileStepU);
+
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(130, 118, 102, 0.26)';
+    ctx.beginPath();
+    // 横方向の目地
+    const hRows = [0.29, 0.35, 0.41, 0.47, 0.53, 0.59, 0.65, 0.71];
+    for (let r = 0; r < hRows.length; r++) {
+      const ry = H * hRows[r];
+      ctx.moveTo(0, ry);
+      ctx.lineTo(W, ry);
+    }
+    // 縦（わずかに斜め俯瞰パースのついた）目地
+    for (let ti = startTileIdx; ti <= endTileIdx; ti++) {
+      const tx = uToScreenX(ti * tileStepU, camU);
+      // 側溝グレーチング刻み
+      ctx.moveTo(tx, gutterNorthY);
+      ctx.lineTo(tx - 6, roadTop);
+      ctx.moveTo(tx, roadBot);
+      ctx.lineTo(tx + 6, gutterSouthY);
+
+      // 通路目地（互い違いレンガ割り）
+      for (let r = 0; r < hRows.length - 1; r++) {
+        const y1 = H * hRows[r];
+        const y2 = H * hRows[r + 1];
+        const shift = (r % 2 === 0) ? 0 : (tileStepU * W * 0.5);
+        ctx.moveTo(tx + shift, y1);
+        ctx.lineTo(tx + shift + 3, y2);
+      }
+    }
+    ctx.stroke();
+
+    // 開始ラインと終着地点の石畳装飾（文字なし、石の模様のみ）
+    const startX = uToScreenX(-0.09, camU);
+    if (startX > -W * 0.2 && startX < W * 1.1) {
+      ctx.fillStyle = 'rgba(165, 150, 130, 0.35)';
+      ctx.fillRect(startX, gutterNorthY + 6, 8, gutterSouthY - gutterNorthY - 12);
+    }
+    const goalX = uToScreenX(6.10, camU);
+    if (goalX > -W * 0.2 && goalX < W * 1.2) {
+      ctx.fillStyle = 'rgba(215, 175, 110, 0.45)';
+      ctx.fillRect(goalX, gutterNorthY + 6, 10, gutterSouthY - gutterNorthY - 12);
+      ctx.fillRect(goalX + 16, gutterNorthY + 6, 5, gutterSouthY - gutterNorthY - 12);
+    }
+  }
+
+  // =========================================================
+  // 溜まるもの①「床の滑走痕」（額・両手・両膝に対応する5本の細い光沢のある筋）
+  // =========================================================
+  function getDogezaContactPointsU(centerU) {
+    const dw = DOGEZA_WIDTH_U;
+    // 左端が -dw/2、右端が +dw/2
+    return [
+      { startOffsetU:  dw * 0.36, yMul: -0.21 }, // 左手（奥側の手）
+      { startOffsetU: -dw * 0.14, yMul: -0.11 }, // 左膝（奥側の膝）
+      { startOffsetU:  dw * 0.30, yMul:  0.00 }, // 額（中央）
+      { startOffsetU: -dw * 0.14, yMul:  0.11 }, // 右膝（手前側の膝）
+      { startOffsetU:  dw * 0.36, yMul:  0.21 }  // 右手（手前側の手）
+    ];
+  }
+
+  function drawSlideTrails(camU, sunset) {
+    if (dogezaU <= 0.001) return;
+
+    const centerY = H * 0.50;
+    const dwPx = W * DOGEZA_WIDTH_U;
+    const contacts = getDogezaContactPointsU(dogezaU);
+
+    // 距離が伸びるほど光沢が強くなり、第3段階（dogezaU >= 3.0）以降はわずかに発光する
+    const progressRatio = Math.min(1, dogezaU / 6.0);
+    const glowFactor = smoothstep(2.95, 3.35, dogezaU);
+
+    ctx.save();
+    for (let i = 0; i < contacts.length; i++) {
+      const c = contacts[i];
+      const x0 = Math.max(-40, uToScreenX(0.0 + c.startOffsetU, camU));
+      const x1 = Math.min(W + 40, uToScreenX(dogezaU + c.startOffsetU, camU));
+      if (x1 <= x0 || x1 < -20 || x0 > W + 20) continue;
+
+      const y = centerY + dwPx * c.yMul;
+
+      // 第3段階以降の発光グロー層
+      if (glowFactor > 0.01) {
+        const pulse = 0.85 + 0.15 * Math.sin(globalTime * 6 + i * 0.9);
+        const glowColor = sunset > 0.2
+          ? `rgba(255, 215, 130, ${(0.34 * glowFactor * pulse).toFixed(3)})`
+          : `rgba(210, 242, 255, ${(0.32 * glowFactor * pulse).toFixed(3)})`;
+        ctx.strokeStyle = glowColor;
+        ctx.lineWidth = (i === 2 ? 8.5 : 7.0) * (0.7 + 0.3 * glowFactor);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(x0, y);
+        ctx.lineTo(x1, y);
+        ctx.stroke();
+      }
+
+      // 磨かれた床のベース光沢筋
+      const baseAlpha = 0.38 + 0.42 * progressRatio;
+      // 拡充：終盤（dogezaU>=4.5）は5本の筋が虹色の光条へ進化する
+      const rainbowCols = ['rgba(255,120,120,', 'rgba(255,190,90,', 'rgba(255,240,140,', 'rgba(130,230,150,', 'rgba(130,180,255,'];
+      ctx.strokeStyle = dogezaU >= 4.5
+        ? rainbowCols[i] + baseAlpha.toFixed(3) + ')'
+        : (sunset > 0.2
+        ? `rgba(255, 244, 214, ${baseAlpha.toFixed(3)})`
+        : `rgba(255, 255, 255, ${baseAlpha.toFixed(3)})`);
+      ctx.lineWidth = (i === 2) ? 5.2 : 4.0;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(x0, y);
+      ctx.lineTo(x1, y);
+      ctx.stroke();
+
+      // 中心の鋭い鏡面ハイライト芯線
+      ctx.strokeStyle = `rgba(255, 255, 255, ${(0.55 + 0.42 * progressRatio).toFixed(3)})`;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(x0, y - 0.4);
+      ctx.lineTo(x1, y - 0.4);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // =========================================================
+  // 看板の図形アイコン描画（文字・数字は一切不使用、純粋な色と形のみ）
+  // =========================================================
+  function drawSignIcon(cx, cy, r, iconType, color) {
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.strokeStyle = color;
+    if (iconType === 'fruit') {
+      // りんごシルエット
+      ctx.beginPath();
+      ctx.arc(cx - r * 0.2, cy + r * 0.08, r * 0.45, 0, Math.PI * 2);
+      ctx.arc(cx + r * 0.2, cy + r * 0.08, r * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#4e8c45';
+      ctx.beginPath();
+      ctx.ellipse(cx + r * 0.18, cy - r * 0.45, r * 0.24, r * 0.12, -0.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (iconType === 'fish') {
+      // 魚シルエット
+      ctx.beginPath();
+      ctx.ellipse(cx - r * 0.1, cy, r * 0.56, r * 0.32, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(cx + r * 0.36, cy);
+      ctx.lineTo(cx + r * 0.72, cy - r * 0.32);
+      ctx.lineTo(cx + r * 0.72, cy + r * 0.32);
+      ctx.closePath();
+      ctx.fill();
+    } else if (iconType === 'dango') {
+      // 三色だんご（3つの丸）
+      const cols = ['#e88ca5', '#f7f4eb', '#6fa86b'];
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#9e7b56';
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.65, cy + r * 0.45);
+      ctx.lineTo(cx + r * 0.65, cy - r * 0.45);
+      ctx.stroke();
+      for (let m = -1; m <= 1; m++) {
+        ctx.fillStyle = cols[m + 1];
+        ctx.beginPath();
+        ctx.arc(cx + m * r * 0.34, cy - m * r * 0.24, r * 0.25, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (iconType === 'flower') {
+      // 花シルエット
+      for (let a = 0; a < 5; a++) {
+        const ang = (a / 5) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.arc(cx + Math.cos(ang) * r * 0.34, cy + Math.sin(ang) * r * 0.34, r * 0.26, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#f5c842';
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 0.22, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (iconType === 'bread') {
+      // 山型パンシルエット
+      ctx.beginPath();
+      ctx.roundRect(cx - r * 0.55, cy - r * 0.1, r * 1.1, r * 0.65, 3);
+      ctx.arc(cx - r * 0.25, cy - r * 0.12, r * 0.34, Math.PI, 0);
+      ctx.arc(cx + r * 0.25, cy - r * 0.12, r * 0.34, Math.PI, 0);
+      ctx.fill();
+    } else if (iconType === 'tea') {
+      // 湯呑みシルエット
+      ctx.beginPath();
+      ctx.roundRect(cx - r * 0.45, cy - r * 0.35, r * 0.9, r * 0.75, [2, 2, 8, 8]);
+      ctx.fill();
+    } else if (iconType === 'ribbon') {
+      // 蝶リボン図形
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx - r * 0.6, cy - r * 0.38);
+      ctx.lineTo(cx - r * 0.6, cy + r * 0.38);
+      ctx.closePath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + r * 0.6, cy - r * 0.38);
+      ctx.lineTo(cx + r * 0.6, cy + r * 0.38);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 0.18, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // 提灯シルエット（文字なし）
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, r * 0.46, r * 0.56, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#2b2523';
+      ctx.fillRect(cx - r * 0.26, cy - r * 0.64, r * 0.52, r * 0.14);
+      ctx.fillRect(cx - r * 0.26, cy + r * 0.50, r * 0.52, r * 0.14);
+    }
+    ctx.restore();
+  }
+
+  // 奥側（北側）の店舗 24軒の描画
+  function drawNorthShops(camU) {
+    const baseWallBot = H * 0.185;
+    const roofTop = H * 0.015;
+    const shopH = baseWallBot - roofTop;
+
+    for (let i = 0; i < shops.length; i++) {
+      const s = shops[i];
+      if (s.side !== -1) continue;
+
+      const x = uToScreenX(s.uStart, camU);
+      const sw = s.widthU * W;
+      if (x + sw < -40 || x > W + 40) continue;
+
+      const th = s.theme;
+
+      // 店舗外壁
+      ctx.fillStyle = th.wall;
+      ctx.fillRect(x + 2, roofTop + shopH * 0.22, sw - 4, shopH * 0.78);
+
+      // 店境の木柱
+      ctx.fillStyle = '#5c4636';
+      ctx.fillRect(x, roofTop + shopH * 0.18, 5, shopH * 0.82);
+      ctx.fillRect(x + sw - 5, roofTop + shopH * 0.18, 5, shopH * 0.82);
+
+      // 店内の暗い奥行きと引き戸格子
+      const doorX = x + sw * 0.18;
+      const doorW = sw * 0.64;
+      const doorY = roofTop + shopH * 0.45;
+      const doorH = shopH * 0.55;
+      ctx.fillStyle = '#382e28';
+      ctx.fillRect(doorX, doorY, doorW, doorH);
+      ctx.fillStyle = 'rgba(255, 225, 175, 0.22)';
+      ctx.fillRect(doorX + 6, doorY + 4, doorW - 12, doorH - 6);
+
+      // のれん（第1段階 x < 1.5 は完全静止。第2段階以降は通過の瞬間に揺れる！）
+      let sway = 0;
+      if (s.uCenter >= 1.5 && s.passedTime > 0) {
+        const el = globalTime - s.passedTime;
+        if (el >= 0 && el < 2.2) {
+          sway = Math.exp(-el * 2.5) * Math.sin(el * 14.5 + 0.6) * 16;
+        }
+      }
+
+      const norenY = roofTop + shopH * 0.44;
+      const norenH = shopH * 0.31;
+      const panelW = (doorW - 6) / s.norenPanels;
+      for (let p = 0; p < s.norenPanels; p++) {
+        const px = doorX + 3 + p * panelW;
+        const pSway = sway * (0.85 + (p % 2) * 0.25);
+        ctx.fillStyle = th.noren;
+        ctx.beginPath();
+        ctx.moveTo(px + 1, norenY);
+        ctx.lineTo(px + panelW - 2, norenY);
+        ctx.lineTo(px + panelW - 2 + pSway, norenY + norenH - Math.abs(pSway) * 0.22);
+        ctx.lineTo(px + 1 + pSway, norenY + norenH - Math.abs(pSway) * 0.22);
+        ctx.closePath();
+        ctx.fill();
+
+        // のれんの染め抜き図形（白い小さな丸や横線のみ、文字なし）
+        ctx.fillStyle = 'rgba(255,255,255,0.75)';
+        ctx.beginPath();
+        ctx.arc(px + panelW * 0.5 + pSway * 0.55, norenY + norenH * 0.58, Math.min(panelW * 0.18, 4.5), 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // ストライプ軒先（庇）
+      const awningTop = roofTop + shopH * 0.20;
+      const awningBot = roofTop + shopH * 0.46;
+      const stripeCount = 8;
+      const stW = (sw - 4) / stripeCount;
+      for (let st = 0; st < stripeCount; st++) {
+        const sx = x + 2 + st * stW;
+        ctx.fillStyle = (st % 2 === 0) ? th.awning1 : th.awning2;
+        ctx.beginPath();
+        ctx.moveTo(sx, awningTop);
+        ctx.lineTo(sx + stW + 0.5, awningTop);
+        ctx.lineTo(sx + stW + 0.5, awningBot);
+        ctx.lineTo(sx, awningBot);
+        ctx.closePath();
+        ctx.fill();
+
+        // 庇先端の丸フリル
+        ctx.beginPath();
+        ctx.arc(sx + stW * 0.5, awningBot, stW * 0.5, 0, Math.PI);
+        ctx.fill();
+      }
+      // 庇の落ち影
+      ctx.fillStyle = 'rgba(0,0,0,0.13)';
+      ctx.fillRect(x + 4, awningBot + 2, sw - 8, 5);
+
+      // 屋根上部＆看板（色と形のみ）
+      ctx.fillStyle = '#524942';
+      ctx.fillRect(x + 1, roofTop + shopH * 0.08, sw - 2, shopH * 0.13);
+
+      const signW = Math.min(sw * 0.44, 86);
+      const signH = shopH * 0.28;
+      const signX = x + (sw - signW) * 0.5;
+      const signY = roofTop - 2;
+      ctx.fillStyle = '#4a3728';
+      ctx.beginPath();
+      ctx.roundRect(signX - 3, signY - 2, signW + 6, signH + 4, 5);
+      ctx.fill();
+      ctx.fillStyle = th.signBg;
+      ctx.beginPath();
+      ctx.roundRect(signX, signY, signW, signH, 3);
+      ctx.fill();
+
+      drawSignIcon(signX + signW * 0.5, signY + signH * 0.5, Math.min(signW, signH) * 0.36, th.signIcon, th.signColor);
+    }
+  }
+
+  // 手前側（南側）の店舗 24軒の描画（斜め上から見下ろす屋根・庇・突き出し看板・のれん）
+  function drawSouthShops(camU) {
+    const baseTop = H * 0.815;
+    const botY = H;
+    const shopH = botY - baseTop;
+
+    for (let i = 0; i < shops.length; i++) {
+      const s = shops[i];
+      if (s.side !== 1) continue;
+
+      const x = uToScreenX(s.uStart, camU);
+      const sw = s.widthU * W;
+      if (x + sw < -40 || x > W + 40) continue;
+
+      const th = s.theme;
+
+      // 軒下に落ちる影（通り側へ少し落ちる）
+      ctx.fillStyle = 'rgba(30, 24, 18, 0.16)';
+      ctx.fillRect(x + 2, baseTop - 7, sw - 4, 10);
+
+      // 軒下から少し覗くのれん（第2段階以降、通過で揺れる）
+      let sway = 0;
+      if (s.uCenter >= 1.5 && s.passedTime > 0) {
+        const el = globalTime - s.passedTime;
+        if (el >= 0 && el < 2.2) {
+          sway = Math.exp(-el * 2.5) * Math.sin(el * 14.5 + 0.6) * 15;
+        }
+      }
+      const norenW = sw * 0.54;
+      const norenX = x + (sw - norenW) * 0.5;
+      const pW = norenW / s.norenPanels;
+      for (let p = 0; p < s.norenPanels; p++) {
+        const px = norenX + p * pW;
+        ctx.fillStyle = th.noren;
+        ctx.beginPath();
+        ctx.moveTo(px + 1 + sway, baseTop - 10);
+        ctx.lineTo(px + pW - 2 + sway, baseTop - 10);
+        ctx.lineTo(px + pW - 2, baseTop + 8);
+        ctx.lineTo(px + 1, baseTop + 8);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // 通り側へ突き出した袖看板（色と形のみ）
+      const signR = Math.min(shopH * 0.22, 18);
+      const signCX = x + sw * 0.20;
+      const signCY = baseTop - 4;
+      ctx.fillStyle = '#4a3728';
+      ctx.fillRect(signCX - 3, signCY, 6, 16);
+      ctx.beginPath();
+      ctx.arc(signCX, signCY - 4, signR + 2.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = th.signBg;
+      ctx.beginPath();
+      ctx.arc(signCX, signCY - 4, signR, 0, Math.PI * 2);
+      ctx.fill();
+      drawSignIcon(signCX, signCY - 4, signR * 0.72, th.signIcon, th.signColor);
+
+      // 斜め上から見下ろしたストライプ庇の上面
+      const awningH = shopH * 0.42;
+      const stripeCount = 8;
+      const stW = (sw - 4) / stripeCount;
+      for (let st = 0; st < stripeCount; st++) {
+        const sx = x + 2 + st * stW;
+        ctx.fillStyle = (st % 2 === 0) ? th.awning1 : th.awning2;
+        ctx.beginPath();
+        ctx.arc(sx + stW * 0.5, baseTop + 3, stW * 0.5, Math.PI, 0);
+        ctx.rect(sx, baseTop + 3, stW + 0.5, awningH);
+        ctx.fill();
+      }
+
+      // 手前の店舗屋根（瓦／スレート屋根の見下ろし）
+      ctx.fillStyle = '#49423c';
+      ctx.fillRect(x, baseTop + awningH, sw, shopH - awningH);
+      ctx.fillStyle = '#38322d';
+      ctx.fillRect(x, baseTop + awningH, sw, 5);
+      ctx.fillStyle = '#5f554d';
+      ctx.fillRect(x, baseTop + awningH, 4, shopH - awningH);
+    }
+  }
+
+  // =========================================================
+  // 第3段階の路上紙片（通過から 0.2秒遅れて舞い上がる！）
+  // =========================================================
+  function drawRoadPapers(camU) {
+    const centerY = H * 0.50;
+    for (let i = 0; i < roadPapers.length; i++) {
+      const rp = roadPapers[i];
+      let drawU = rp.u;
+      let groundY = centerY + rp.yRatio * H * 0.45;
+      let liftY = 0;
+      let angle = rp.rot;
+
+      // 風の連鎖：のれん(0.0s) -> 植木鉢の葉(0.1s) -> 紙片(0.2s)
+      if (rp.passedTime > 0) {
+        const el = globalTime - rp.passedTime - 0.20;
+        if (el > 0) {
+          const flyT = Math.min(1.0, el / 1.15);
+          // 舞い上がって右＆通路端へ流れて着地し、残る
+          liftY = Math.sin(flyT * Math.PI) * (36 + rp.size * 18);
+          drawU = rp.u + rp.driftU * smoothstep(0, 1, flyT);
+          groundY += rp.driftSide * H * smoothstep(0, 1, flyT);
+          angle = rp.rot + flyT * rp.rotSpeed;
+        }
+      }
+
+      const sx = uToScreenX(drawU, camU);
+      if (sx < -30 || sx > W + 30) continue;
+
+      if (liftY > 1) {
+        ctx.fillStyle = 'rgba(0,0,0,0.12)';
+        ctx.beginPath();
+        ctx.ellipse(sx, groundY, 4 * rp.size, 2 * rp.size, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.save();
+      ctx.translate(sx, groundY - liftY);
+      ctx.rotate(angle);
+      ctx.fillStyle = rp.tint;
+      ctx.strokeStyle = 'rgba(160,150,140,0.4)';
+      ctx.lineWidth = 0.7;
+      const pw = 8.5 * rp.size;
+      const ph = 5.5 * rp.size;
+      ctx.fillRect(-pw * 0.5, -ph * 0.5, pw, ph);
+      ctx.strokeRect(-pw * 0.5, -ph * 0.5, pw, ph);
+      ctx.restore();
+    }
+  }
+
+  // =========================================================
+  // 路上設置物（植木鉢30・立て看板24・自転車12）および落下物15の描画関数
+  // =========================================================
+  function drawPot(p, sx, sy) {
+    // 風の連鎖：通過から 0.10秒遅れて葉が風圧で揺れる
+    let leafSway = 0;
+    if (p.u >= 3.0 && p.passedTime > 0) {
+      const el = globalTime - p.passedTime - 0.10;
+      if (el > 0 && el < 1.8) {
+        leafSway = Math.exp(-el * 3.0) * Math.sin(el * 17 + 0.5) * 0.65;
+      }
+    }
+
+    const scale = Math.max(0.75, Math.min(1.25, H / 760));
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.scale(scale, scale);
+
+    // 影
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    ctx.beginPath();
+    ctx.ellipse(2, 2, 16, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // テラコッタ鉢
+    ctx.fillStyle = '#b55d3d';
+    ctx.beginPath();
+    ctx.moveTo(-12, -14);
+    ctx.lineTo(12, -14);
+    ctx.lineTo(9, 1);
+    ctx.lineTo(-9, 1);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#cc6d4b';
+    ctx.beginPath();
+    ctx.ellipse(0, -14, 13.5, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#4a3529';
+    ctx.beginPath();
+    ctx.ellipse(0, -14, 10.5, 3.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 葉（放射状＋風圧しなり）
+    for (let i = 0; i < p.leafCount; i++) {
+      const baseAngle = -Math.PI + (i / (p.leafCount - 1)) * Math.PI + (i % 2) * 0.12;
+      const swayAngle = baseAngle + leafSway * (0.7 + (i % 3) * 0.2);
+      const leafLen = 15 + (i % 2) * 5;
+      ctx.save();
+      ctx.translate(0, -15);
+      ctx.rotate(swayAngle + Math.PI * 0.5);
+      ctx.fillStyle = (i % 2 === 0) ? '#3e8744' : '#58a653';
+      ctx.beginPath();
+      ctx.ellipse(0, -leafLen * 0.55, 4.5, leafLen * 0.55, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function drawSignboard(b, sx, sy) {
+    const scale = Math.max(0.75, Math.min(1.25, H / 760));
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.scale(scale, scale);
+
+    // 影
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    ctx.beginPath();
+    ctx.ellipse(2, 2, 16, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 木製A型スタンド脚
+    ctx.strokeStyle = '#6e4e35';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(-10, 1);
+    ctx.lineTo(-7, -28);
+    ctx.lineTo(1, 0);
+    ctx.moveTo(9, 1);
+    ctx.lineTo(11, -28);
+    ctx.stroke();
+
+    // 看板パネル面
+    ctx.fillStyle = '#7d5a3c';
+    ctx.beginPath();
+    ctx.roundRect(-11, -30, 22, 24, 2.5);
+    ctx.fill();
+    ctx.fillStyle = '#faf6ee';
+    ctx.fillRect(-8.5, -27.5, 17, 19);
+
+    // 図形アイコンのみ（文字・数字ゼロ）
+    ctx.fillStyle = b.boardColor;
+    ctx.strokeStyle = b.boardColor;
+    if (b.shape === 'circle') {
+      ctx.beginPath();
+      ctx.arc(0, -18, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (b.shape === 'triangle') {
+      ctx.beginPath();
+      ctx.moveTo(0, -24);
+      ctx.lineTo(6, -13);
+      ctx.lineTo(-6, -13);
+      ctx.closePath();
+      ctx.fill();
+    } else if (b.shape === 'diamond') {
+      ctx.beginPath();
+      ctx.moveTo(0, -24.5);
+      ctx.lineTo(5.5, -18);
+      ctx.lineTo(0, -11.5);
+      ctx.lineTo(-5.5, -18);
+      ctx.closePath();
+      ctx.fill();
+    } else if (b.shape === 'doubleCircle') {
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(0, -18, 5.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, -18, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (b.shape === 'leaf') {
+      ctx.beginPath();
+      ctx.ellipse(-2, -18, 4.5, 2.5, -0.5, 0, Math.PI * 2);
+      ctx.ellipse(2.5, -18, 4.5, 2.5, 0.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.roundRect(-4.5, -22, 9, 8, [1, 1, 4, 4]);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawBicycle(bk, sx, sy) {
+    const scale = Math.max(0.75, Math.min(1.25, H / 760));
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.scale(scale, scale);
+
+    // 地面の影
+    ctx.fillStyle = 'rgba(0,0,0,0.17)';
+    ctx.beginPath();
+    ctx.ellipse(0, 3, 28, 7, 0.12 * bk.angleDir, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 後輪・前輪
+    ctx.strokeStyle = '#2d2d30';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(-16, -9, 9.5, 8.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(16, -8, 9.5, 8.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // スポーク中心
+    ctx.fillStyle = '#aeb5bc';
+    ctx.beginPath();
+    ctx.arc(-16, -9, 2, 0, Math.PI * 2);
+    ctx.arc(16, -8, 2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // スタンド
+    ctx.strokeStyle = '#666';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-16, -9);
+    ctx.lineTo(-20, 2);
+    ctx.lineTo(-11, 2);
+    ctx.closePath();
+    ctx.stroke();
+
+    // フレーム
+    ctx.strokeStyle = bk.frameColor;
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-16, -9);
+    ctx.lineTo(-3, -9);
+    ctx.lineTo(-7, -21);
+    ctx.closePath();
+    ctx.moveTo(-3, -9);
+    ctx.lineTo(12, -20);
+    ctx.moveTo(16, -8);
+    ctx.lineTo(11, -24);
+    ctx.stroke();
+
+    // サドル＆ハンドル＆前カゴ
+    ctx.fillStyle = '#332924';
+    ctx.beginPath();
+    ctx.ellipse(-8, -22.5, 5.5, 2.3, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#cfd6dc';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(8, -26);
+    ctx.lineTo(13, -24);
+    ctx.lineTo(15, -27);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#756c63';
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(14, -23, 8, 7);
+
+    ctx.restore();
+  }
+
+  function drawDroppedItem(item, camU) {
+    const el = globalTime - item.bornTime;
+    const t = Math.min(1.0, el / 0.42);
+    const centerY = H * 0.50;
+    const startY = centerY + item.startOffset * H;
+    const endDistPx = Math.min(item.targetSideDistW * W, H * 0.25);
+    const endY = centerY + item.dir * endDistPx;
+    const groundY = startY + (endY - startY) * (1 - Math.pow(1 - t, 2));
+    const arcY = Math.sin(t * Math.PI) * 28;
+    const sx = uToScreenX(item.u, camU);
+    if (sx < -40 || sx > W + 40) return null;
+
+    return {
+      groundY,
+      render() {
+        const scale = Math.max(0.75, Math.min(1.22, H / 760));
+        ctx.save();
+        ctx.translate(sx, groundY);
+        ctx.scale(scale, scale);
+
+        ctx.fillStyle = 'rgba(0,0,0,0.16)';
+        ctx.beginPath();
+        ctx.ellipse(0, 2, 10, 4.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.translate(0, -arcY);
+        ctx.rotate(item.rot + (1 - t) * 2.5);
+
+        if (item.visual === 'straw') {
+          // 麦わら帽子
+          ctx.fillStyle = '#e6c57a';
+          ctx.beginPath();
+          ctx.ellipse(0, 0, 12, 6.5, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#d1493b';
+          ctx.beginPath();
+          ctx.ellipse(0, -2.5, 7.5, 4.2, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#ebd08d';
+          ctx.beginPath();
+          ctx.ellipse(0, -3.5, 7, 3.8, 0, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (item.visual === 'cap' || item.visual === 'beret') {
+          // 帽子
+          ctx.fillStyle = item.visual === 'cap' ? '#366899' : '#b83e48';
+          ctx.beginPath();
+          ctx.ellipse(3, 1, 9, 4.5, 0.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.beginPath();
+          ctx.arc(-1, -1, 6.8, Math.PI, 0);
+          ctx.fill();
+        } else if (item.visual === 'bag') {
+          // 買い物袋（中身が少し覗く）
+          ctx.fillStyle = item.color;
+          ctx.beginPath();
+          ctx.roundRect(-8, -11, 16, 13, 2);
+          ctx.fill();
+          ctx.fillStyle = '#5fa352';
+          ctx.beginPath();
+          ctx.ellipse(-3, -12, 3, 5, -0.3, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#eb7b3b';
+          ctx.beginPath();
+          ctx.arc(3, -10.5, 3.2, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          // 落ちた紙片の束
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(-8, -4, 10, 6);
+          ctx.fillStyle = '#f5efe0';
+          ctx.save();
+          ctx.rotate(0.45);
+          ctx.fillRect(-4, -6, 10, 6);
+          ctx.restore();
+        }
+        ctx.restore();
+      }
+    };
+  }
+
+  // =========================================================
+  // 通行人60人の描画（4段階の動き・身構え・飛び退き・たたら・一礼・列のウェーブ）
+  // =========================================================
+  function preparePedestrianDrawable(p, camU, jumpedCount) {
+    const sxBase = uToScreenX(p.u, camU);
+    if (sxBase < -70 || sxBase > W + 70) return null;
+
+    const centerY = H * 0.50;
+    const startY = centerY + p.startYOffset * H;
+
+    // 段階ごとの横移動距離：第1・4段階は W/8、第2・3段階は W/5（画面内に美しく収まる安全マージンつき）
+    const rawJumpPx = (p.stage === 1 || p.stage === 4) ? (W / 8) : (W / 5);
+    const maxSafeJumpPx = H * 0.285;
+    const jumpDistPx = Math.min(rawJumpPx, maxSafeJumpPx);
+
+    let groundY = startY + p.jumpDir * jumpDistPx * p.jumpProgress;
+    let sx = sxBase;
+    let jumpArcY = 0;
+    let bodyTilt = 0;
+    let bowAngle = 0;
+    let leftArmAngle = 0.25;
+    let rightArmAngle = -0.25;
+    let legSpread = 0;
+    let showBraceSpark = false;
+
+    if (p.state === 'IDLE') {
+      if (p.isWalker) {
+        const step = Math.sin(p.walkPhase * 2);
+        legSpread = step * 4.5;
+        jumpArcY = Math.abs(step) * 1.6;
+        leftArmAngle = 0.35 + step * 0.35;
+        rightArmAngle = -0.35 - step * 0.35;
+      }
+    } else if (p.state === 'BRACE') {
+      // 前の人が飛んだ直後に振り返って身構える連鎖ポーズ
+      showBraceSpark = p.stateTime < 0.65;
+      bodyTilt = -0.12;
+      leftArmAngle = 1.15;
+      rightArmAngle = -1.15;
+      legSpread = 4;
+    } else if (p.state === 'JUMPING') {
+      const jt = p.jumpProgress;
+      if (p.isLast) {
+        // 60人目：ジャンプせず、ゆっくり歩いて横に退き道を譲る
+        const walkStep = Math.sin(jt * Math.PI * 4);
+        legSpread = walkStep * 4;
+        jumpArcY = Math.abs(walkStep) * 1.5;
+        bowAngle = smoothstep(0.55, 1.0, jt) * 0.45;
+        leftArmAngle = 0.2;
+        rightArmAngle = -0.2;
+      } else {
+        const arcHeight = (p.stage === 1 || p.stage === 4) ? 30 : 46;
+        jumpArcY = Math.sin(jt * Math.PI) * arcHeight;
+        legSpread = 6;
+        if (p.stage === 1 || p.stage === 4) {
+          // 両手を真上に上げ、体を進行方向と逆へ大きく倒して横っ飛びを誇張
+          leftArmAngle = 2.75;
+          rightArmAngle = -2.75;
+          bodyTilt = -p.jumpDir * 0.38;
+        } else if (p.stage === 2) {
+          leftArmAngle = 2.5;
+          rightArmAngle = -2.5;
+          bodyTilt = p.jumpDir * 0.18;
+        } else {
+          // 第3段階：両手を大きく振り回す
+          const spin = p.stateTime * 22;
+          leftArmAngle = 2.2 + Math.sin(spin) * 0.9;
+          rightArmAngle = -2.2 + Math.cos(spin) * 0.9;
+          bodyTilt = Math.sin(spin * 0.7) * 0.22;
+        }
+      }
+    } else if (p.state === 'REACT') {
+      if (p.stage === 1) {
+        // 第1段階：両手を上げるだけ
+        const settle = smoothstep(0, 0.35, p.stateTime);
+        leftArmAngle = 2.7 - settle * 1.6;
+        rightArmAngle = -2.7 + settle * 1.6;
+      } else if (p.stage === 2) {
+        // 第2段階：飛び退いた先でよろけて2歩たたらを踏む
+        const rt = Math.min(1, p.stateTime / 0.52);
+        const stepBounce = Math.abs(Math.sin(rt * Math.PI * 2)) * (1 - rt * 0.4);
+        jumpArcY = stepBounce * 7;
+        groundY += p.jumpDir * smoothstep(0, 1, rt) * 10;
+        sx += Math.sin(rt * Math.PI * 2) * 5;
+        bodyTilt = Math.sin(rt * Math.PI * 2.5) * 0.28 * (1 - rt * 0.5);
+        leftArmAngle = 2.1 - rt * 1.1;
+        rightArmAngle = -2.1 + rt * 1.1;
+        legSpread = stepBounce * 5;
+      } else if (p.stage === 3) {
+        // 第3段階：両手を大きく振り回す
+        const spin = p.stateTime * 19;
+        const fade = 1 - smoothstep(0.35, 0.65, p.stateTime);
+        leftArmAngle = 2.3 * fade + Math.sin(spin) * 0.85 * fade + 0.3 * (1 - fade);
+        rightArmAngle = -2.3 * fade + Math.cos(spin) * 0.85 * fade - 0.3 * (1 - fade);
+        bodyTilt = Math.sin(spin * 0.5) * 0.16 * fade;
+      } else {
+        // 第4段階：深く頭を下げるような一礼を添える
+        bowAngle = smoothstep(0, 0.35, p.stateTime) * 0.62;
+        leftArmAngle = 0.15;
+        rightArmAngle = -0.15;
+      }
+    } else if (p.state === 'LINED_UP') {
+      if (p.stage === 2) {
+        groundY += p.jumpDir * 10;
+      }
+      const distPassed = dogezaU - p.baseU;
+      // 30人を超えると、列の人々の手を振る動作が波のように順に伝わる（ウェーブ）
+      if (jumpedCount > 30) {
+        const wavePhase = globalTime * 6.2 - p.baseU * 5.2;
+        const waveVal = Math.max(0, Math.sin(wavePhase));
+        if (p.stage === 4) {
+          bowAngle = 0.42 - waveVal * 0.22;
+          rightArmAngle = -0.3 - waveVal * 1.85;
+          leftArmAngle = 0.2 + waveVal * 0.4;
+        } else {
+          rightArmAngle = -0.4 - waveVal * 2.25;
+          leftArmAngle = 0.3 + waveVal * 1.85;
+          jumpArcY = waveVal * 3.5;
+        }
+      } else if (distPassed > 0.08) {
+        // 土下座の人が遠ざかるにつれて小さく手を振るか頭を下げる
+        if (p.stage === 4 || p.idx % 3 === 0) {
+          bowAngle = 0.38 + Math.sin(globalTime * 2.2 + p.idx) * 0.06;
+          leftArmAngle = 0.18;
+          rightArmAngle = -0.18;
+        } else {
+          const smallWave = Math.sin(globalTime * 7.5 + p.idx * 1.3);
+          rightArmAngle = -2.1 + smallWave * 0.35;
+          leftArmAngle = 0.28;
+        }
+      }
+    }
+
+    return {
+      groundY,
+      render() {
+        const scale = Math.max(0.76, Math.min(1.26, H / 740));
+        ctx.save();
+        ctx.translate(sx, groundY);
+        ctx.scale(scale, scale);
+
+        // 足元の影
+        ctx.fillStyle = 'rgba(20, 16, 12, 0.22)';
+        ctx.beginPath();
+        ctx.ellipse(0, 2, 11, 5, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.translate(0, -jumpArcY);
+        ctx.rotate(bodyTilt);
+
+        // 脚
+        ctx.strokeStyle = p.pantsColor;
+        ctx.lineWidth = 4.5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-3.5, -13);
+        ctx.lineTo(-4 - legSpread * 0.5, 0);
+        ctx.moveTo(3.5, -13);
+        ctx.lineTo(4 + legSpread * 0.5, 0);
+        ctx.stroke();
+
+        // 一礼時の上体前傾オフセット
+        const bowDropY = Math.sin(bowAngle) * 8;
+        const bowShiftX = (dogezaU > p.u ? 1 : -1) * Math.sin(bowAngle) * 5;
+
+        // 胴体（服）
+        ctx.fillStyle = p.clothColor;
+        ctx.beginPath();
+        ctx.roundRect(-8.5 + bowShiftX * 0.4, -30 + bowDropY * 0.5, 17, 19 - bowDropY * 0.25, 6);
+        ctx.fill();
+
+        // 腕（左右）
+        ctx.strokeStyle = p.clothColor;
+        ctx.lineWidth = 4.0;
+        const shoulderY = -26 + bowDropY * 0.5;
+
+        // 左腕
+        const lx = -8 + bowShiftX * 0.4 - Math.sin(leftArmAngle) * 11;
+        const ly = shoulderY + Math.cos(leftArmAngle) * 11;
+        ctx.beginPath();
+        ctx.moveTo(-7.5 + bowShiftX * 0.4, shoulderY);
+        ctx.lineTo(lx, ly);
+        ctx.stroke();
+        ctx.fillStyle = '#f2cbb0';
+        ctx.beginPath();
+        ctx.arc(lx, ly, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 右腕
+        const rx = 8 + bowShiftX * 0.4 - Math.sin(rightArmAngle) * 11;
+        const ry = shoulderY + Math.cos(rightArmAngle) * 11;
+        ctx.beginPath();
+        ctx.moveTo(7.5 + bowShiftX * 0.4, shoulderY);
+        ctx.lineTo(rx, ry);
+        ctx.stroke();
+        ctx.fillStyle = '#f2cbb0';
+        ctx.beginPath();
+        ctx.arc(rx, ry, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 手に提げた買い物袋（落としていない場合）
+        if (p.hasBag) {
+          ctx.fillStyle = p.bagColor;
+          ctx.beginPath();
+          ctx.roundRect(rx - 4.5, ry + 1, 9, 10, 1.5);
+          ctx.fill();
+          ctx.strokeStyle = p.bagColor;
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(rx, ry + 1, 2.6, Math.PI, 0);
+          ctx.stroke();
+        }
+
+        // 頭部（斜め上見下ろし＋一礼で頭が下がる表現）
+        const headX = bowShiftX;
+        const headY = -37 + bowDropY;
+
+        ctx.fillStyle = '#f2cbb0';
+        ctx.beginPath();
+        ctx.arc(headX, headY, 7.8, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 髪の毛（頭頂〜後頭部が立体的に見える3/4俯瞰）
+        ctx.fillStyle = p.hairColor;
+        ctx.beginPath();
+        if (bowAngle > 0.25) {
+          // 深く一礼している時は頭頂部がしっかり見える
+          ctx.arc(headX, headY - 0.5, 7.9, 0, Math.PI * 2);
+        } else {
+          const faceDir = (p.state === 'LINED_UP' && dogezaU > p.u) ? 1 : (p.facingLeft ? -1 : 1);
+          ctx.arc(headX - faceDir * 1.3, headY - 1.5, 7.9, 0, Math.PI * 2);
+        }
+        ctx.fill();
+
+        // 顔の肌が見える部分（一礼していない時）
+        if (bowAngle <= 0.25) {
+          const faceDir = (p.state === 'LINED_UP' && dogezaU > p.u) ? 1 : (p.facingLeft ? -1 : 1);
+          ctx.fillStyle = '#f4cfb4';
+          ctx.beginPath();
+          ctx.arc(headX + faceDir * 2.6, headY + 0.8, 5.4, -0.7, 1.5);
+          ctx.fill();
+        }
+
+        if (p.hairStyle === 1) {
+          // お団子ヘア
+          ctx.fillStyle = p.hairColor;
+          ctx.beginPath();
+          ctx.arc(headX, headY - 7.5, 3.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // 帽子（落としていない場合）
+        if (p.hasHat) {
+          if (p.hatType === 'straw') {
+            ctx.fillStyle = '#e6c57a';
+            ctx.beginPath();
+            ctx.ellipse(headX, headY - 4, 11.5, 5.5, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#ebd08d';
+            ctx.beginPath();
+            ctx.arc(headX, headY - 5, 6.8, Math.PI, 0);
+            ctx.fill();
+          } else {
+            ctx.fillStyle = p.hatType === 'cap' ? '#366899' : '#b83e48';
+            ctx.beginPath();
+            ctx.ellipse(headX - 2, headY - 4.5, 8.8, 4.2, 0, 0, Math.PI * 2);
+            ctx.arc(headX, headY - 5, 7.0, Math.PI, 0);
+            ctx.fill();
+          }
+        }
+
+        // 身構え連鎖時の気づきスパーク線（文字や感嘆符「！」ではなく純粋な3本の短い放射線）
+        if (showBraceSpark) {
+          ctx.strokeStyle = '#fff9d6';
+          ctx.lineWidth = 2.2;
+          ctx.lineCap = 'round';
+          const angles = [-2.2, -1.57, -0.95];
+          for (let a = 0; a < angles.length; a++) {
+            const ang = angles[a];
+            ctx.beginPath();
+            ctx.moveTo(headX + Math.cos(ang) * 11, headY - 3 + Math.sin(ang) * 11);
+            ctx.lineTo(headX + Math.cos(ang) * 16.5, headY - 3 + Math.sin(ang) * 16.5);
+            ctx.stroke();
+          }
+        }
+
+        ctx.restore();
+      }
+    };
+  }
+
+  // =========================================================
+  // 土下座の人の描画（横幅 W/6 固定・額も両手も両膝も床につけたまま一度も頭を上げない）
+  // =========================================================
+  function prepareDogezaDrawable(camU) {
+    const cx = uToScreenX(dogezaU, camU);
+    const cy = H * 0.50;
+    const dw = W * DOGEZA_WIDTH_U; // 厳密に画面幅の1/6固定
+
+    return {
+      groundY: cy + 2,
+      render() {
+        ctx.save();
+        ctx.translate(cx, cy);
+
+        // 押し出しチャージ時の微かな背中への力溜め表現（サイズは変えず光の波紋のみ）
+        if (pushCharge > 0.02 && !isSliding) {
+          ctx.strokeStyle = `rgba(255, 255, 255, ${(0.45 * pushCharge).toFixed(3)})`;
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(-dw * 0.15, -dw * 0.06, dw * (0.14 + pushCharge * 0.12), 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        // 滑走中の風圧エフェクト（接地5点から後ろへ流れる清らかな光沢風塵）
+        if (isSliding && currentSpeedU > 0.15) {
+          const speedRatio = Math.min(1, currentSpeedU / 2.2);
+          const contacts = getDogezaContactPointsU(0);
+          for (let i = 0; i < contacts.length; i++) {
+            const px = contacts[i].startOffsetU * W;
+            const py = dw * contacts[i].yMul;
+            const streakLen = dw * (0.22 + speedRatio * 0.45);
+            const grad = ctx.createLinearGradient(px - streakLen, py, px, py);
+            grad.addColorStop(0, 'rgba(255,255,255,0)');
+            grad.addColorStop(1, `rgba(255,255,255,${(0.55 * speedRatio).toFixed(3)})`);
+            ctx.strokeStyle = grad;
+            ctx.lineWidth = 3.2;
+            ctx.beginPath();
+            ctx.moveTo(px - streakLen, py);
+            ctx.lineTo(px, py);
+            ctx.stroke();
+          }
+        }
+
+        // 全身の接地影（額・両手・両膝がぴったり床に密着している濃い影）
+        ctx.fillStyle = 'rgba(18, 15, 12, 0.28)';
+        ctx.beginPath();
+        ctx.ellipse(0, dw * 0.02, dw * 0.49, dw * 0.23, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // --- 1. 奥側の脚（左膝〜足先、床に接地） ---
+        // 足先（左端: -0.48 * dw）
+        ctx.fillStyle = '#1f1d1c';
+        ctx.beginPath();
+        ctx.ellipse(-dw * 0.45, -dw * 0.10, dw * 0.055, dw * 0.035, -0.2, 0, Math.PI * 2);
+        ctx.fill();
+        // 左膝（y = -0.11 * dw で床に接地）〜すね
+        ctx.strokeStyle = '#262b36';
+        ctx.lineWidth = dw * 0.105;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-dw * 0.42, -dw * 0.10);
+        ctx.lineTo(-dw * 0.14, -dw * 0.11);
+        ctx.stroke();
+
+        // --- 2. 奥側の腕＆左手（y = -0.21 * dw で床にピタッと接地） ---
+        ctx.fillStyle = '#f0c7ab';
+        ctx.beginPath();
+        ctx.ellipse(dw * 0.37, -dw * 0.21, dw * 0.065, dw * 0.042, 0.25, 0, Math.PI * 2);
+        ctx.fill();
+        // 白いシャツ袖口
+        ctx.fillStyle = '#f5f7fa';
+        ctx.fillRect(dw * 0.28, -dw * 0.235, dw * 0.04, dw * 0.05);
+        // 奥側の袖（肩 -> 肘 -> 手首）
+        ctx.strokeStyle = '#2c3240';
+        ctx.lineWidth = dw * 0.092;
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(dw * 0.12, -dw * 0.11);
+        ctx.lineTo(dw * 0.22, -dw * 0.22);
+        ctx.lineTo(dw * 0.29, -dw * 0.21);
+        ctx.stroke();
+
+        // --- 3. 手前側の脚（右膝 y = +0.11 * dw で床に接地〜足先） ---
+        ctx.fillStyle = '#1f1d1c';
+        ctx.beginPath();
+        ctx.ellipse(-dw * 0.45, dw * 0.11, dw * 0.055, dw * 0.036, 0.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#2c3240';
+        ctx.lineWidth = dw * 0.11;
+        ctx.beginPath();
+        ctx.moveTo(-dw * 0.42, dw * 0.11);
+        ctx.lineTo(-dw * 0.14, dw * 0.11);
+        ctx.stroke();
+
+        // --- 4. 腰・背中（スーツの上着：低く伏せた真剣な土下座の背中ライン） ---
+        const flutter = isSliding ? Math.sin(globalTime * 42) * dw * 0.012 : 0;
+        ctx.fillStyle = '#323949';
+        ctx.beginPath();
+        // お尻側（少し持ち上がっている）から肩側（床近くへ低く下がる）へ
+        ctx.moveTo(-dw * 0.26 + flutter, -dw * 0.13);
+        ctx.quadraticCurveTo(-dw * 0.05, -dw * 0.20, dw * 0.17, -dw * 0.12);
+        ctx.lineTo(dw * 0.19, dw * 0.11);
+        ctx.quadraticCurveTo(-dw * 0.05, dw * 0.16, -dw * 0.26 + flutter, dw * 0.13);
+        ctx.closePath();
+        ctx.fill();
+
+        // 背中の立体ハイライト（斜め上から見下ろした背中の丸み）
+        ctx.fillStyle = '#3e4759';
+        ctx.beginPath();
+        ctx.ellipse(-dw * 0.04, -dw * 0.03, dw * 0.17, dw * 0.085, 0.08, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 高く上がったお尻と折りたたんだ膝のこぶ（土下座のシルエットを一目で読ませる）
+        ctx.fillStyle = '#39415a';
+        ctx.beginPath();
+        ctx.ellipse(-dw * 0.27, -dw * 0.02, dw * 0.13, dw * 0.20, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#2c3240';
+        ctx.beginPath();
+        ctx.ellipse(-dw * 0.15, -dw * 0.13, dw * 0.075, dw * 0.05, 0, 0, Math.PI * 2);
+        ctx.ellipse(-dw * 0.15, dw * 0.13, dw * 0.075, dw * 0.05, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // 拡充：お土産タワー（飛び退いた人数10人ごとに背中に小物が1つ積み上がる、最大5個）
+        {
+          let jumped = 0;
+          for (let q = 0; q < pedestrians.length; q++) { if (pedestrians[q].state === 'LINED_UP' || pedestrians[q].state === 'REACT' || pedestrians[q].state === 'JUMPING') jumped++; }
+          const towerN = Math.min(5, Math.floor(jumped / 10));
+          const towerCols = ['#e07840', '#7ab648', '#e8b83a', '#5a90d8', '#c95a8a'];
+          for (let t = 0; t < towerN; t++) {
+            ctx.fillStyle = towerCols[t % towerCols.length];
+            const tw = dw * (0.16 - t * 0.018);
+            ctx.beginPath();
+            ctx.roundRect(-dw * 0.10 - tw / 2, -dw * 0.20 - t * dw * 0.075, tw, dw * 0.062, 3);
+            ctx.fill();
+          }
+          if (towerN > 0) { window.__towerN = towerN; }
+        }
+        // 滑走中は額の前に小さな摩擦の湯気・汗が立つ
+        if (isSliding && currentSpeedU > 0.15) {
+          ctx.fillStyle = 'rgba(255,255,255,0.55)';
+          for (let k = 0; k < 3; k++) {
+            const ph = (globalTime * 2.4 + k * 0.37) % 1;
+            ctx.beginPath();
+            ctx.ellipse(dw * (0.34 + ph * 0.10), -dw * 0.10 + Math.sin(ph * 6 + k) * dw * 0.03 - ph * dw * 0.06, dw * 0.018, dw * 0.030, 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        // ワイシャツの襟元（首筋）
+        ctx.fillStyle = '#f5f7fa';
+        ctx.beginPath();
+        ctx.ellipse(dw * 0.18, 0, dw * 0.035, dw * 0.065, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // --- 5. 頭・額（y = 0.00、x = +0.30 * dw で額が床にピタッと接地！一度も上がらない！） ---
+        // 額〜顔の側面下部（床に密着）
+        ctx.fillStyle = '#ebbfa2';
+        ctx.beginPath();
+        ctx.ellipse(dw * 0.30, dw * 0.015, dw * 0.085, dw * 0.062, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // 黒髪の後頭部（斜め上から見下ろす頭）
+        ctx.fillStyle = '#1e1d21';
+        ctx.beginPath();
+        ctx.ellipse(dw * 0.29, -dw * 0.015, dw * 0.095, dw * 0.078, 0.08, 0, Math.PI * 2);
+        ctx.fill();
+
+        // --- 6. 手前側の腕＆右手（y = +0.21 * dw で床にピタッと接地） ---
+        ctx.fillStyle = '#f0c7ab';
+        ctx.beginPath();
+        ctx.ellipse(dw * 0.37, dw * 0.21, dw * 0.065, dw * 0.042, -0.25, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#f5f7fa';
+        ctx.fillRect(dw * 0.28, dw * 0.185, dw * 0.04, dw * 0.05);
+        ctx.strokeStyle = '#363e4f';
+        ctx.lineWidth = dw * 0.096;
+        ctx.beginPath();
+        ctx.moveTo(dw * 0.12, dw * 0.10);
+        ctx.lineTo(dw * 0.22, dw * 0.22);
+        ctx.lineTo(dw * 0.29, dw * 0.21);
+        ctx.stroke();
+
+        // 待機中（押し出し可能時）の言葉を使わない優しい風のガイド波（背中のすぐ後ろ）
+        if (!isSliding && slideCount < 6) {
+          const guideAlpha = slideCount === 0
+            ? 0.65
+            : smoothstep(1.1, 1.8, idleTimer) * 0.45;
+          if (guideAlpha > 0.01) {
+            const cycle = (globalTime * 1.35) % 1;
+            const gx = -dw * 0.62 + cycle * dw * 0.32;
+            const fade = Math.sin(cycle * Math.PI) * guideAlpha;
+            ctx.strokeStyle = `rgba(255, 255, 255, ${fade.toFixed(3)})`;
+            ctx.lineWidth = 2.6;
+            ctx.lineCap = 'round';
+            for (let k = 0; k < 2; k++) {
+              const ox = gx + k * 11;
+              ctx.beginPath();
+              ctx.moveTo(ox - 7, -11);
+              ctx.quadraticCurveTo(ox + 3, 0, ox - 7, 11);
+              ctx.stroke();
+            }
+          }
+        }
+
+        ctx.restore();
+      }
+    };
+  }
+
+  // =========================================================
+  // スピードライン（第3段階以降、滑走痕総延長が3倍を超えたとき滑走中に現れる）
+  // =========================================================
+  function drawSpeedLinesOverlay() {
+    if (dogezaU < 3.0 || !isSliding || currentSpeedU < 0.12) return;
+    // 第4段階後半の終着減速では静かに消えていく
+    const stageFade = 1 - smoothstep(4.7, 5.7, dogezaU) * 0.65;
+    const speedIntensity = Math.min(1, currentSpeedU / 1.8) * stageFade;
+    if (speedIntensity <= 0.02) return;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (let i = 0; i < speedLines.length; i++) {
+      const sl = speedLines[i];
+      const prog = ((sl.x - globalTime * sl.speed) % 1 + 1) % 1;
+      const x1 = prog * (W * 1.3) - W * 0.15;
+      const x2 = x1 + sl.len * W * (0.6 + 0.4 * speedIntensity);
+      const y = sl.yBand * H;
+
+      const grad = ctx.createLinearGradient(x1, y, x2, y);
+      grad.addColorStop(0, 'rgba(255,255,255,0)');
+      grad.addColorStop(0.5, `rgba(255,255,255,${(sl.alpha * speedIntensity).toFixed(3)})`);
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = sl.thick;
+      ctx.beginPath();
+      ctx.moveTo(x1, y);
+      ctx.lineTo(x2, y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // =========================================================
+  // 第4段階「終着の静寂」夕日のような暖色の光オーバーレイ
+  // =========================================================
+  function drawSunsetOverlay(sunset) {
+    if (sunset <= 0.01) return;
+    ctx.save();
+
+    // 右奥から画面全体へ差し込む暖色の斜光グラデーション
+    const grad = ctx.createLinearGradient(W, 0, 0, H);
+    grad.addColorStop(0, `rgba(255, 168, 76, ${(0.34 * sunset).toFixed(3)})`);
+    grad.addColorStop(0.5, `rgba(255, 140, 66, ${(0.19 * sunset).toFixed(3)})`);
+    grad.addColorStop(1, `rgba(195, 95, 58, ${(0.14 * sunset).toFixed(3)})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    // 柔らかい夕日の光の筋（ゴッドレイ）
+    ctx.fillStyle = `rgba(255, 222, 148, ${(0.09 * sunset).toFixed(3)})`;
+    for (let i = 0; i < 4; i++) {
+      const rx = W * (0.28 + i * 0.22);
+      ctx.beginPath();
+      ctx.moveTo(rx + W * 0.18, 0);
+      ctx.lineTo(rx + W * 0.31, 0);
+      ctx.lineTo(rx - W * 0.08, H);
+      ctx.lineTo(rx - W * 0.24, H);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  // カラー補間ユーティリティ
+  function lerpColor(hexA, hexB, t) {
+    if (t <= 0) return hexA;
+    if (t >= 1) return hexB;
+    const a = parseInt(hexA.slice(1), 16);
+    const b = parseInt(hexB.slice(1), 16);
+    const r = Math.round(((a >> 16) & 255) + (((b >> 16) & 255) - ((a >> 16) & 255)) * t);
+    const g = Math.round(((a >> 8) & 255) + (((b >> 8) & 255) - ((a >> 8) & 255)) * t);
+    const bl = Math.round((a & 255) + ((b & 255) - (a & 255)) * t);
+    return `rgb(${r},${g},${bl})`;
+  }
+
+  // =========================================================
+  // 10. メインレンダリングループ
+  // =========================================================
+  function render() {
+    const camU = getCameraU(dogezaU);
+    const sunset = getSunsetFactor();
+    const jumpedCount = getJumpedCount();
+
+    ctx.save();
+
+    // 蓄積による変化：滑走痕の総延長が画面幅の3倍を超えると（第3段階突入と同時）、滑走中に画面全体がわずかに振動する
+    if (dogezaU >= 3.0 && isSliding && currentSpeedU > 0.08) {
+      const quietDamp = 1 - smoothstep(5.3, 5.95, dogezaU) * 0.75;
+      const shakeAmp = Math.min(3.0, currentSpeedU * 1.35) * quietDamp;
+      const sx = (Math.sin(globalTime * 57) + Math.cos(globalTime * 83) * 0.5) * shakeAmp;
+      const sy = (Math.cos(globalTime * 63) + Math.sin(globalTime * 71) * 0.5) * shakeAmp;
+      ctx.translate(sx, sy);
+    }
+
+    // 1. 地面・石畳
+    drawStreetBackground(camU, sunset);
+
+    // 2. 溜まるもの①「床の滑走痕」（5本の細い光沢のある筋）
+    drawSlideTrails(camU, sunset);
+
+    // 3. 奥側（北側）の店舗24軒（看板・軒先・のれん）
+    drawNorthShops(camU);
+
+    // 4. 第3段階の路上紙片
+    drawRoadPapers(camU);
+
+    // 5. Yソート描画（路上オブジェクト・落下物・通行人60人・土下座の人を奥から手前へ立体描画）
+    const drawList = [];
+
+    // 植木鉢30個
+    for (let i = 0; i < pots.length; i++) {
+      const p = pots[i];
+      const sx = uToScreenX(p.u, camU);
+      if (sx < -50 || sx > W + 50) continue;
+      const gy = p.side === -1 ? H * 0.212 : H * 0.788;
+      drawList.push({ groundY: gy, render: () => drawPot(p, sx, gy) });
+    }
+
+    // 立て看板24個
+    for (let i = 0; i < signboards.length; i++) {
+      const b = signboards[i];
+      const sx = uToScreenX(b.u, camU);
+      if (sx < -50 || sx > W + 50) continue;
+      const gy = b.side === -1 ? H * 0.215 : H * 0.790;
+      drawList.push({ groundY: gy, render: () => drawSignboard(b, sx, gy) });
+    }
+
+    // 駐輪した自転車12台
+    for (let i = 0; i < bicycles.length; i++) {
+      const bk = bicycles[i];
+      const sx = uToScreenX(bk.u, camU);
+      if (sx < -70 || sx > W + 70) continue;
+      const gy = bk.side === -1 ? H * 0.218 : H * 0.792;
+      drawList.push({ groundY: gy, render: () => drawBicycle(bk, sx, gy) });
+    }
+
+    // 溜まるもの③「落下物」（最大15個）
+    for (let i = 0; i < droppedItems.length; i++) {
+      const d = drawDroppedItem(droppedItems[i], camU);
+      if (d) drawList.push(d);
+    }
+
+    // 通行人60人＆溜まるもの②「飛び退いた通行人の列」
+    for (let i = 0; i < pedestrians.length; i++) {
+      const pd = preparePedestrianDrawable(pedestrians[i], camU, jumpedCount);
+      if (pd) drawList.push(pd);
+    }
+
+    // 土下座の人
+    drawList.push(prepareDogezaDrawable(camU));
+
+    drawList.sort((a, b) => a.groundY - b.groundY);
+    for (let i = 0; i < drawList.length; i++) {
+      drawList[i].render();
+    }
+
+    // 6. 手前側（南側）の店舗24軒
+    drawSouthShops(camU);
+
+    // 7. 第4段階の夕日の暖色光
+    drawSunsetOverlay(sunset);
+
+    // 8. スピードライン（風の筋）
+    drawSpeedLinesOverlay();
+
+    ctx.restore();
+  }
+
+  function loop(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameTime) / 1000));
+    lastFrameTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
