@@ -262,6 +262,43 @@ function drawAccum(t){
 	let extra=s.starCount-160
 	for(let i=0;i<extra;i++)E('#e8f6ffcc',i*389%1194,i*i*61%560,i%3*.55+.45)
 }
+
+function drawGate46(t,f,d){
+	let pu=.5+.5*S(t/320)
+	// two delivery targets always glow: chimney mouth (400,186) and pillow side (853,576)
+	for(let tg of [[400,186],[853,576]]){
+		g.beginPath();g.ellipse(tg[0],tg[1],58+7*pu,44+5*pu,0,0,7);g.strokeStyle='rgba(255,207,85,.92)';g.lineWidth=6+2*pu;g.stroke()
+		g.beginPath();g.ellipse(tg[0],tg[1],70+9*pu,54+7*pu,0,0,7);g.strokeStyle='rgba(255,207,85,.35)';g.lineWidth=3;g.stroke()
+		for(let c=0;c<2;c++){let cy=tg[1]-86+c*17+4*S(t/280+c)
+			P('#ffcf55','M'+(tg[0]-13)+' '+cy+'L'+tg[0]+' '+(cy+11)+'L'+(tg[0]+13)+' '+cy,5)}}
+	// while dragging: dotted golden path from the present to the nearer target
+	if(id!=null){
+		let kk=Math.hypot(x-400,y-186)<Math.hypot(x-853,y-576),tx=kk?400:853,ty=kk?186:576
+		for(let i=1;i<12;i++){let px=x+(tx-x)*i/12,py=y+(ty-y)*i/12-20*S(i/12*Math.PI);E(i%2?'#ffcf55':'#fff3b0',px,py,7)}}
+	// delivery moment: make the landing big and readable
+	if(s.reacting&&d>=0&&d<2400){
+		if(k){ // chimney: big soot puffs out of the chimney + present rolled onto the mat by the fireplace
+			for(let i=0;i<5;i++){let px=400+((i*47)%90)-45,py=120-((d/9+i*26)%110);E('rgba(80,72,88,'+(0.55*(1-(d/9+i*26)%110/110))+')',px,py,16+(i%3)*6)}
+			g.save();g.translate(400,636);g.scale(1.5,1.5);g.translate(-400,-636);box(400,636);g.restore()
+		}else{ // pillow: big present beside the sleeping child + sparkles + heart
+			g.save();g.translate(786,612);g.scale(1.55,1.55);g.translate(-786,-612);box(786,612);g.restore()
+			for(let i=0;i<7;i++){let px=730+((i*53)%130),py=520+((i*31)%70);E('#fff3b0',px,py,3.5+2*S(t/240+i))}
+			P('#ff7d9c','M735 512q-16-20-30-6q-13 13 2 27l28 20l28-20q15-14 2-27q-14-14-30 6',0)
+			E('#ff7d9c',735,528,4)}}
+	// accumulation: a big sled at the bottom-left, fully visible, loaded with one gift per delivery
+	g.save();g.translate(168,758)
+	P('#6e3b1e','M-118 44Q0 62 120 42L112 26Q0 40-110 28Z',0)
+	Q('#b03a2e',-96,-2,196,13,6);Q('#7c2d12',-78,-18,11,20,3);Q('#7c2d12',66,-18,11,20,3)
+	let n=M(12,s.delivered)
+	for(let i=0;i<n;i++){let gx=-72+(i%6)*30,gy=-24-((i/6)|0)*30
+		g.save();g.translate(gx,gy);g.scale(.42,.42);g.translate(-gx,-gy);box(gx,gy);g.restore()}
+	for(let i=0;i<s.pillowCount;i++){let gx=-84+i*17;E('#ffcf55',gx,-58-((i/6)|0)*2,4)}
+	for(let i=0;i<s.chimneyCount;i++){let gx=30+i*17;E('rgba(90,82,98,.85)',gx,-60,6,4.5)}
+	g.restore()
+	// delivered houses: a row of tiny lit houses along the top-left sky, one per delivery
+	for(let i=0;i<M(12,s.delivered);i++){let hx=26+i*34,hy=26
+		Q('#2c4a7d',hx,hy+10,26,22,2);P('#badeff','M'+(hx-3)+' '+(hy+12)+'L'+(hx+13)+' '+hy+'L'+(hx+29)+' '+(hy+12),5);Q('#ffdb80',hx+9,hy+18,8,10,1)}
+}
 function frame(t){
 	// f は指を離してから、d は着地からのミリ秒
 	let f=start==null?0:A(0,t-start),d=f-(k?870:350)
@@ -294,6 +331,7 @@ function frame(t){
 			if(k&&r){g.beginPath();g.rect(330,0,140,193);g.roundRect(340,565,120,178,48);g.clip()}
 			box(x+(k?400-x:853-x)*q-(k&&r>.75?(r-.75)*360:0),y+(k?154-y:576-y)*q-25*S(q*Math.PI)+k*(r<.45?550*r*r:370+142*((r-.45)/.55)**2))}
 		g.restore()}
+	drawGate46(t,f,d)
 	requestAnimationFrame(frame)}
 requestAnimationFrame(frame)
 </script>
