@@ -1954,6 +1954,138 @@
   // =========================================================
   // 10. メインレンダリングループ
   // =========================================================
+
+  // ===== Gate layer (retro-check fix): make the sliding dogeza person readable =====
+  function drawGate49(camU) {
+    const cx = uToScreenX(dogezaU, camU);
+    const cy = H * 0.50;
+    const dw = W * DOGEZA_WIDTH_U * 1.28;
+    const jumped = getJumpedCount();
+    ctx.save();
+    // glossy polished band left behind on the street
+    const bandGrad = ctx.createLinearGradient(0, 0, cx, 0);
+    bandGrad.addColorStop(0, 'rgba(255,255,255,0)');
+    bandGrad.addColorStop(1, 'rgba(255,255,255,0.5)');
+    ctx.fillStyle = bandGrad;
+    ctx.fillRect(0, cy - dw * 0.30, Math.max(0, cx - dw * 0.1), dw * 0.60);
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    const tw = (globalTime * 40) % 60;
+    for (let i = 0; i < 14; i++) {
+      const sxp = ((i * 173 + tw) % Math.max(60, cx));
+      const syp = cy + Math.sin(i * 2.7) * dw * 0.22;
+      const r = 3 + (i % 3);
+      ctx.beginPath();
+      ctx.moveTo(sxp, syp - r * 1.8); ctx.quadraticCurveTo(sxp, syp, sxp + r * 1.8, syp);
+      ctx.quadraticCurveTo(sxp, syp, sxp, syp + r * 1.8); ctx.quadraticCurveTo(sxp, syp, sxp - r * 1.8, syp);
+      ctx.quadraticCurveTo(sxp, syp, sxp, syp - r * 1.8); ctx.fill();
+    }
+    // gold sparkles over pedestrians who already jumped aside
+    for (let i = 0; i < pedestrians.length; i++) {
+      const p = pedestrians[i];
+      if (p.state !== 'LINED_UP' && p.state !== 'REACT' && p.state !== 'JUMPING') continue;
+      const sx = uToScreenX(p.u, camU);
+      if (sx < -40 || sx > W + 40) continue;
+      const rawJumpPx = (p.stage === 1 || p.stage === 4) ? (W / 8) : (W / 5);
+      const jumpDistPx = Math.min(rawJumpPx, H * 0.285);
+      const gy = cy + p.startYOffset * H + p.jumpDir * jumpDistPx * p.jumpProgress;
+      const r = 7;
+      ctx.fillStyle = 'rgba(250,190,40,0.95)';
+      ctx.beginPath();
+      ctx.moveTo(sx, gy - 52 - r * 1.8); ctx.quadraticCurveTo(sx, gy - 52, sx + r * 1.8, gy - 52);
+      ctx.quadraticCurveTo(sx, gy - 52, sx, gy - 52 + r * 1.8); ctx.quadraticCurveTo(sx, gy - 52, sx - r * 1.8, gy - 52);
+      ctx.quadraticCurveTo(sx, gy - 52, sx, gy - 52 - r * 1.8); ctx.fill();
+    }
+    // ---- the person, redrawn large and readable (top-down sliding dogeza) ----
+    ctx.translate(cx, cy);
+    // shadow
+    ctx.fillStyle = 'rgba(18,15,12,0.30)';
+    ctx.beginPath(); ctx.ellipse(0, dw * 0.10, dw * 0.52, dw * 0.30, 0, 0, Math.PI * 2); ctx.fill();
+    // kneeling shins flat on the ground (behind, left) with shoe soles
+    ctx.strokeStyle = '#23262e'; ctx.lineCap = 'round';
+    ctx.lineWidth = dw * 0.115;
+    ctx.beginPath(); ctx.moveTo(-dw * 0.30, -dw * 0.16); ctx.lineTo(-dw * 0.47, -dw * 0.17); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-dw * 0.30, dw * 0.17); ctx.lineTo(-dw * 0.47, dw * 0.18); ctx.stroke();
+    ctx.fillStyle = '#14151a';
+    ctx.beginPath(); ctx.ellipse(-dw * 0.50, -dw * 0.17, dw * 0.05, dw * 0.075, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(-dw * 0.50, dw * 0.18, dw * 0.05, dw * 0.075, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#e8e4da';
+    ctx.beginPath(); ctx.ellipse(-dw * 0.515, -dw * 0.17, dw * 0.018, dw * 0.055, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(-dw * 0.515, dw * 0.18, dw * 0.018, dw * 0.055, 0, 0, Math.PI * 2); ctx.fill();
+    // thighs rising to the raised hips
+    ctx.strokeStyle = '#333a4d'; ctx.lineWidth = dw * 0.17;
+    ctx.beginPath(); ctx.moveTo(-dw * 0.16, -dw * 0.05); ctx.lineTo(-dw * 0.31, -dw * 0.15); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-dw * 0.16, dw * 0.06); ctx.lineTo(-dw * 0.31, dw * 0.16); ctx.stroke();
+    // torso: long suit body sloping down toward the head
+    const tg = ctx.createLinearGradient(0, -dw * 0.24, 0, dw * 0.24);
+    tg.addColorStop(0, '#525d78'); tg.addColorStop(0.55, '#39415a'); tg.addColorStop(1, '#2b3145');
+    ctx.fillStyle = tg;
+    ctx.beginPath(); ctx.ellipse(-dw * 0.02, 0, dw * 0.34, dw * 0.235, 0, 0, Math.PI * 2); ctx.fill();
+    // raised hips hump at the back
+    ctx.fillStyle = '#454f6b';
+    ctx.beginPath(); ctx.ellipse(-dw * 0.20, -dw * 0.10, dw * 0.15, dw * 0.13, -0.5, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(-dw * 0.20, dw * 0.11, dw * 0.15, dw * 0.13, 0.5, 0, Math.PI * 2); ctx.fill();
+    // back sheen
+    ctx.fillStyle = 'rgba(255,255,255,0.20)';
+    ctx.beginPath(); ctx.ellipse(-dw * 0.04, -dw * 0.10, dw * 0.22, dw * 0.07, -0.12, 0, Math.PI * 2); ctx.fill();
+    // arms stretched forward, palms flat on the ground ahead of the head
+    ctx.strokeStyle = '#39415a'; ctx.lineWidth = dw * 0.105;
+    ctx.beginPath(); ctx.moveTo(dw * 0.20, -dw * 0.13); ctx.lineTo(dw * 0.40, -dw * 0.20); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(dw * 0.20, dw * 0.13); ctx.lineTo(dw * 0.40, dw * 0.21); ctx.stroke();
+    ctx.fillStyle = '#f5f7fa';
+    ctx.beginPath(); ctx.ellipse(dw * 0.415, -dw * 0.205, dw * 0.035, dw * 0.045, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(dw * 0.415, dw * 0.215, dw * 0.035, dw * 0.045, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#f2c9a4';
+    ctx.beginPath(); ctx.ellipse(dw * 0.475, -dw * 0.215, dw * 0.055, dw * 0.038, 0.15, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(dw * 0.475, dw * 0.225, dw * 0.055, dw * 0.038, -0.15, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(160,100,60,0.65)'; ctx.lineWidth = 1.6;
+    for (const sgn of [-1, 1]) {
+      for (let f = -1; f <= 1; f++) {
+        ctx.beginPath();
+        ctx.moveTo(dw * 0.50, dw * (0.22 * sgn) + f * dw * 0.016);
+        ctx.lineTo(dw * 0.535, dw * (0.22 * sgn) + f * dw * 0.02);
+        ctx.stroke();
+      }
+    }
+    // white shirt collar at the neck
+    ctx.fillStyle = '#f5f7fa';
+    ctx.beginPath();
+    ctx.moveTo(dw * 0.24, -dw * 0.075); ctx.lineTo(dw * 0.335, 0); ctx.lineTo(dw * 0.24, dw * 0.075);
+    ctx.closePath(); ctx.fill();
+    // head bowed to the ground at the front: skin face + dark hair + ear + closed eye
+    ctx.fillStyle = '#f2c9a4';
+    ctx.beginPath(); ctx.ellipse(dw * 0.375, 0, dw * 0.115, dw * 0.135, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#191b20';
+    ctx.beginPath(); ctx.ellipse(dw * 0.345, 0, dw * 0.085, dw * 0.125, 0, Math.PI * 0.55, Math.PI * 1.45); ctx.fill();
+    ctx.fillStyle = '#eebd93';
+    ctx.beginPath(); ctx.ellipse(dw * 0.375, -dw * 0.115, dw * 0.028, dw * 0.02, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#5a3a22'; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.arc(dw * 0.415, dw * 0.045, dw * 0.032, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(dw * 0.40, -dw * 0.075); ctx.quadraticCurveTo(dw * 0.435, -dw * 0.06, dw * 0.45, -dw * 0.04); ctx.stroke();
+    // sweat drops flying back while sliding
+    if (isSliding && currentSpeedU > 0.1) {
+      ctx.fillStyle = 'rgba(90,170,240,0.9)';
+      for (let k = 0; k < 4; k++) {
+        const ph = (globalTime * 1.7 + k * 0.27) % 1;
+        const dx = dw * 0.36 - ph * dw * 0.30;
+        const dy = (k % 2 === 0 ? -1 : 1) * dw * (0.10 + ph * 0.13);
+        const r = dw * 0.022 * (1 - ph * 0.4);
+        ctx.beginPath();
+        ctx.moveTo(dx - r * 2.2, dy);
+        ctx.quadraticCurveTo(dx - r * 0.4, dy - r, dx, dy);
+        ctx.quadraticCurveTo(dx - r * 0.4, dy + r, dx - r * 2.2, dy);
+        ctx.fill();
+      }
+      // speed arcs behind the body
+      ctx.strokeStyle = 'rgba(255,255,255,0.65)'; ctx.lineWidth = 3;
+      for (let k = 0; k < 3; k++) {
+        const off = ((globalTime * 90 + k * 26) % 78);
+        ctx.beginPath(); ctx.moveTo(-dw * 0.52 - off, -dw * 0.14 + k * dw * 0.14); ctx.lineTo(-dw * 0.40 - off, -dw * 0.14 + k * dw * 0.14); ctx.stroke();
+      }
+    }
+    ctx.restore();
+    window.__gate49 = () => ({ u: dogezaU, jumped: jumped, sliding: isSliding });
+  }
+
   function render() {
     const camU = getCameraU(dogezaU);
     const sunset = getSunsetFactor();
@@ -2040,6 +2172,9 @@
 
     // 8. スピードライン（風の筋）
     drawSpeedLinesOverlay();
+
+    // 9. ゲート層（遡及点検の直し）
+    drawGate49(camU);
 
     ctx.restore();
   }
